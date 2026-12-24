@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.8 (unreleased)
+## v1.8 (2026-12-24)
 
 The repo is self-contained. No change to the checker, the hooks or the measure script.
 
