@@ -1,6 +1,6 @@
 # Initial cleanup: burning down the baseline
 
-Use after the gate is in place (SKILL.md "Setup"). Goal: shrink both baselines (upward imports and module-loop edges) with **no behavior change**. Every commit is a pure move, and every commit makes a baseline shrink.
+Use after the gate is in place (SKILL.md "Setup"), or on its own: the method (measure, find the loops, then move shared code down or pass the dependency in from above) works without installing anything, using the Step 0 measurement to find the tangles and re-measuring after each move. Goal: shrink the violations (upward imports and loops) with **no behavior change**. Every commit is a pure move, and every commit makes the count shrink.
 
 ## Before the first move
 
@@ -19,6 +19,14 @@ Use after the gate is in place (SKILL.md "Setup"). Goal: shrink both baselines (
 5. **Query fragments built with the database library** (a drizzle `sql` tag): they belong *in* the data layer, not the foundation. Move them down to it; re-export from the feature.
 6. **Data-layer functions that call services or features** (embeddings, scoring, scrubbing): move the orchestration *up* to the feature that calls it most; the data layer keeps only its SQL. Names and signatures unchanged, every importer updated, and **no re-export from the data layer** (that recreates the edge). One function per commit. If moving it would change a transaction boundary, ordering, retries or error handling, stop and ask. Check every caller first: if callers sit in other features or in lower layers, the move creates new edges between them and the feature you move it to. A new edge between two modules that are already in one loop is refused as loop growth even when the move shrinks the loop overall. In that case extract the shared piece down a layer first, or take it to the owner.
 7. **Module loops,** once the upward imports are mostly gone. See below.
+
+## Passing the dependency in
+
+When the shared code cannot move down (it needs things only the higher layer has), the higher layer hands it in: the lower function takes the value or function as a parameter, and the caller supplies it.
+
+- Make the parameter required where you can. A default value that imports the higher layer keeps the upward import.
+- **Search for the bare function name, not only its calls** (`grep -rn "\bcheckFn\b"`). A caller that passes the function as a value (`deps.check ?? checkFn`, a callback, a map of handlers) does not show up as a call. If you replace a default parameter that imported upward, such a caller silently loses the injected dependency, and tests often cannot see it because the injected state is empty in tests either way.
+- Keep the signature change and every caller in one commit; tsc must stay clean.
 
 ## Breaking module loops
 

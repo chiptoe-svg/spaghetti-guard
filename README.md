@@ -13,7 +13,19 @@ A Claude Code skill that keeps a TypeScript or JavaScript codebase from turning 
 | **Is it clear-cut?** | Yes. Each import either breaks the rules or it doesn't, so a check can block it with no false alarms. | No. Whether a function is "too complex" is a judgment call: a long function can be clear, and a short one can be a mess. |
 | **Tool** | **This skill.** | ESLint's own rules (below). Not this skill. |
 
-## What this skill does (spaghetti between files)
+## First: is it worth it here?
+
+The full guard below earns its keep in a single-package app with real layers (data, services, features, screens). In other repos it is overhead. So the skill starts by measuring the repo and picking the lightest check that catches the tangles it actually has:
+
+| Repo | What the skill sets up |
+|---|---|
+| Tiny, no circles; a monorepo; or a boundary that is a process call, not an import | Nothing (it says why) |
+| One boundary that must hold ("core never imports ui") | One stock lint rule |
+| Flat or small, with circular imports between files | dependency-cruiser's stock circular-import rule, with today's circles grandfathered |
+| Python with layers or a folder loop | import-linter's layer and loop contracts, with today's violations grandfathered |
+| Single-package TS/JS with real layers | The full guard below |
+
+## What the full guard does (spaghetti between files)
 
 1. **Puts the code in floors, like a building.** For example: 0 basic types and rules, 1 database, 2 outside services, 3 features, 4 screens. Code may use its own floor or the floors below, never a floor above. Separate areas also may not depend on each other in a circle, where A needs B and B needs A. You decide the floors once, in one table.
 2. **Puts a guard at the door.** A check runs on every commit, merge and push. It refuses a change that adds an upward import or a circle, names the import, and says how to fix it: move the shared code down a floor, or pass the dependency in from above. The check catches imports that try to route around it, through test files, folders it doesn't scan, or paths it can't resolve. It also catches renames, and edits left behind by other sessions.
@@ -74,7 +86,7 @@ Both count per file, not per function, so a new complex function can hide behind
 | [eslint-plugin-boundaries](https://github.com/javierbrea/eslint-plugin-boundaries), Nx `enforce-module-boundaries`, Sheriff | Boundary rules between folders or packages | No grandfathering of today's violations, so they suit new code or code that is already clean. |
 | Madge, `import/no-cycle` | Find import circles | File-level circles, not circles between areas. |
 | ArchUnitTS, ts-arch | Architecture rules written as tests | No built-in grandfathering. Java's ArchUnit has one (`FreezingArchRule`), a direct ancestor of this idea. |
-| import-linter, Tach (Python) | Layer contracts for Python | The reason this skill says Python is not supported yet: no shrink-only list built and tested for them. |
+| import-linter (Python) | Layer and loop contracts for Python | The skill uses it as it is for Python repos. Its exception list fails when an entry goes stale, but nothing blocks adding one, so changes to it need review. |
 
 What this skill adds is the protection around the list of exceptions: it is checked against the remote branch, on exactly what is staged, on merges and on every pushed commit, across renames, and against imports that route around the check.
 
@@ -90,7 +102,7 @@ Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruis
 - `cleanup.md`: how to remove the existing exceptions safely, cheapest first.
 - `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push), a layer graph generator (`pnpm lint:deps --graph`) and 124 tests.
 
-Supported: single-package TypeScript or JavaScript repos. Not supported yet: monorepos with workspace packages, where the hook refuses to run rather than guess, and Python.
+The full guard supports single-package TypeScript or JavaScript repos; in a monorepo with workspace packages the hook refuses to run rather than guess. Python repos get import-linter, flat repos the circular-import rule, and tiny repos nothing (see "First: is it worth it here?").
 
 ## Install
 

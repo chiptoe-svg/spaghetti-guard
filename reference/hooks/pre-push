@@ -1,6 +1,6 @@
 #!/bin/sh
 # >>> layer-gate pre-push (BLOCKING; owner decision 2026-12-22) >>>
-# For every pushed commit (git passes "<local ref> <local sha> <remote ref> <remote sha>"
+# For the tip of every pushed ref (git passes "<local ref> <local sha> <remote ref> <remote sha>"
 # lines on stdin), export that commit to a temp dir and, with the checker taken from that
 # commit:
 #   1. run the full layer check on the exported tree (--tree), and

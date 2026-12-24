@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.6 (2026-12-24)
+
+Docs only, from issues #1 and #3 and an adversarial review of them.
+
+- SKILL.md "Step 0: measure, then pick": measure with a pinned npx command (nothing installed; zero modules means it did not run), then pick one of none / one rule / cycles / layers / Python. Tested: the ESLint `no-restricted-imports` rule, the dependency-cruiser `no-circular` config with its known-violations list, and an import-linter `layers` + `acyclic_siblings` config with exact `ignore_imports` (stale entries fail).
+- Python: use import-linter as it is (replaces "not supported").
+- The old "Small, flat repos" section folds into Step 0.
+- cleanup.md: "Passing the dependency in", including searching for the bare function name; the method works without the gate.
+- Corrected: pre-push checks the tip of each pushed branch (not every commit in between); four places hard-code `.githooks/`, not two.
+- README: "First: is it worth it here?".
+- Tested with a fresh agent on four described repos (Python service, flat TS CLI, subprocess-coupled scripts, layered Next.js app): all four picks right. Its gaps fixed: first matching row wins, Python rows placed first, hook installation for cycles and Python, source-folder placeholders, fix type-only circles before listing them, `acyclic_siblings` at the root package and single-module layers (both tested), the rule baseline's file name, what to do when the owner is away.
+
 ## v1.5 (2026-12-24)
 
 - SKILL.md: "Other package managers and test runners" (npm/yarn, node --test or jest) and "Small, flat repos" (point them to a lighter file-level cycle check). No code change.

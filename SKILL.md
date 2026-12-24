@@ -1,17 +1,18 @@
 ---
 name: spaghetti-guard
-description: Use when a TypeScript or JavaScript codebase has turned into spaghetti code at the file and folder level, its import graph tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when setting up layer or architecture enforcement (dependency-cruiser, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
+description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code at the file and folder level, its import graph tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
 ---
 
 # Spaghetti guard
 
 Give every module a layer. An import may target its own layer or a lower one, never a higher one, and modules may not import each other in a loop. A blocking check enforces it. Today's violations sit in a baseline that may only shrink.
 
-Three jobs, three places:
+That full gate pays off only in some repos. **Measure first and pick the lightest check that catches the tangles the repo actually has** (Step 0); for some repos the right answer is nothing.
 
 | Job | Where |
 |---|---|
-| Set the gate up in a repo | this file, "Setup" |
+| Decide what, if anything, to install | this file, "Step 0: measure, then pick" |
+| Set the full gate up in a repo | this file, "Setup" |
 | Burn down the existing violations and loops | [cleanup.md](cleanup.md) |
 | Write code in a repo that has the gate, or get unblocked | this file, "When the check blocks you" |
 
@@ -24,7 +25,7 @@ It stops:
 - an import that routes around the check: through a file outside the scanned roots, through a test file, or through anything it cannot resolve;
 - a baseline that grows, is deleted or is unstaged in a commit;
 - a merge whose result violates, even when both branches are fine on their own (pre-merge-commit);
-- a violation or baseline growth that arrived by `--no-verify`, revert, cherry-pick, a fast-forward or rebase. This is caught only at `git push`: the pre-push hook checks every pushed commit in full.
+- a violation or baseline growth that arrived by `--no-verify`, revert, cherry-pick, a fast-forward or rebase. This is caught only at `git push`: the pre-push hook runs the full check on the tip of each pushed branch and compares its baselines with the remote, so the state that lands is checked. Commits in between are not checked one by one.
 
 It does not stop:
 - `--no-verify` on push;
@@ -39,13 +40,108 @@ It does not stop:
 
 An edit to the layer table or to the gate's own files is allowed, with a loud notice that the owner must approve it. Say all of this to the owner when you set it up.
 
-## Setup (TypeScript / JavaScript, single package)
+## Step 0: measure, then pick
+
+Before installing anything, measure the repo and pick one of the outcomes below. Show the owner the numbers and the pick, with the reason, before you install.
+
+**Measure** (interim command; it needs nothing installed in the repo):
+
+```sh
+npx -y -p dependency-cruiser@18.9.1 -p typescript@5 depcruise <source folders> \
+  --no-config --ts-pre-compilation-deps --ts-config tsconfig.json --output-type json > /tmp/graph.json
+```
+
+Replace `<source folders>` with the repo's code folders (`src`, or `app lib components`). For plain JavaScript with no `tsconfig.json`, drop `--ts-config tsconfig.json`. If the result lists zero modules, it did not run (no TypeScript config, wrong folders): fix that before reading anything into it. `--ts-pre-compilation-deps` keeps type-only imports, which the gate counts. From the JSON, report: the number of files; how many folders hold code and the share of files sitting directly in one folder; file-level circular imports, with and without the type-only ones; and loops between top-level folders. For Python, run import-linter (below) or read the imports with a short AST pass.
+
+**Pick:** go down the table and **take the first row that fits**. The thresholds are judgment, not measured; when the owner is not available, make the pick, write down why, and install nothing heavier than **cycles** (or **Python: import-linter**) until they confirm.
+
+| What you measured | Pick |
+|---|---|
+| Not TS/JS or Python, or a monorepo with workspace packages | **none from this skill.** For a monorepo, the package manager's strict mode plus Nx `enforce-module-boundaries` or eslint-plugin-boundaries |
+| The real boundary is a process call (one program runs another through `subprocess` or HTTP), not an import | **none.** No import check sees it; the right check is a test of the call |
+| Python with layers worth naming or a loop between packages | **Python: import-linter** |
+| Python without either | **none** |
+| Under about 50 files, no circular imports, no folder loops | **none**, or **one rule** if there is one boundary worth naming |
+| One boundary that must hold ("core never imports ui") | **one rule** |
+| Mostly one flat folder (most code files directly in it), or under about 5 folders that hold code | **cycles** if any file-level circle exists, otherwise **none** |
+| 5 or more code folders with a folder loop or upward imports | **layers** (the full gate, "Setup" below) |
+
+Before grandfathering anything in **cycles** or **Python**, show the owner the circles: a circle where one side is only `import type` is often fixed in one move (put the shared type in its own file), which is cheaper than listing it.
+
+**Installing the hook (cycles and Python).** Add the check command to the repo's existing pre-commit hook (husky, lefthook, the `pre-commit` framework, or `.git/hooks`). If there is none, create `.githooks/pre-commit` (`#!/bin/sh` then the command, `chmod +x`) and set `git config core.hooksPath .githooks`; in a Node repo put that in a `prepare` script so every clone gets it, and in a Python repo say in the agent instructions that each clone must run it once.
+
+Say the pick and its reason in the repo's agent instructions, so the next agent does not install the full gate on top.
+
+### One rule
+
+One stock rule in the linter the repo already runs. Do not write a test or a script for it. With ESLint:
+
+```js
+// eslint.config.mjs
+{ files: ['src/core/**'],
+  rules: { 'no-restricted-imports': ['error', { patterns: [{ group: ['**/ui/**'], message: 'core must not import ui' }] }] } }
+```
+
+The same rule in dependency-cruiser is one `forbidden` entry with `from: { path: '^src/core' }, to: { path: '^src/ui' }`.
+
+### Cycles
+
+For flat or small repos, where the tangle is file to file. No layer table. dependency-cruiser and typescript as devDependencies, and this config:
+
+```js
+// .dependency-cruiser.cjs
+module.exports = {
+  forbidden: [
+    { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
+    // optional: only circles that exist at run time, ignoring `import type`
+    { name: 'no-circular-runtime', severity: 'error', from: {}, to: { circular: true, viaOnly: { dependencyTypesNot: ['type-only'] } } },
+  ],
+  options: { tsPreCompilationDeps: true, tsConfig: { fileName: 'tsconfig.json' } },
+};
+```
+
+Grandfather today's circles once, then check with the list in the pre-commit hook (use the repo's source folders in place of `src`):
+
+```sh
+npx depcruise src --output-type baseline --output-to .dependency-cruiser-known-violations.json   # once
+npx depcruise src --ignore-known                                                                   # in pre-commit
+```
+
+A new circle exits non-zero and blocks the commit; listed circles pass. **Tell the owner plainly:** this list is kept by review, not enforced. Nothing stops someone regenerating it to absorb a new circle, and a renamed file's entry goes stale (see the comment at the top of the baseline code in `reference/check-deps.mjs`). Review every diff to that file. There is no table, no push or merge hook and no rename handling. Move up to **layers** when the repo grows real layers.
+
+### Python: import-linter
+
+Use [import-linter](https://github.com/seddonym/import-linter) as it is; do not build a checker around it. `layers` blocks upward imports; `acyclic_siblings` blocks loops between the packages directly under each `ancestors` package (not `independence`, which also bans one-way imports). Use the root package as the ancestor to cover top-level packages; a layer may be a single module such as `app.settings`. Imports made inside functions count. Measure first: run `lint-imports` with the contracts and no `ignore_imports` and read what breaks. If a loop needs dozens of pairs to grandfather, break its bridge imports first (cleanup.md) and list only what remains.
+
+```ini
+# .importlinter
+[importlinter]
+root_package = app
+
+[importlinter:contract:layers]
+name = Layers
+type = layers
+layers =
+    app.features
+    app.data
+    app.core
+
+[importlinter:contract:features-acyclic]
+name = Feature packages do not import each other in a loop
+type = acyclic_siblings
+ancestors =
+    app.features
+```
+
+Run `lint-imports` in the pre-commit hook; it exits non-zero on a broken contract. Grandfather today's violations as exact pairs in `ignore_imports` (`app.data.store -> app.features.billing.api`), **never wildcards**, which would swallow new violations. An entry whose import has been fixed fails the run until it is removed, so the list cannot go stale. What is missing compared with the TS gate: nothing blocks adding an entry; treat any change to `.importlinter` as needing the owner's approval, and say so in the agent instructions. There is no merge or push hook and no rename handling.
+
+## Setup (TypeScript / JavaScript, single package): the **layers** pick
 
 A proven implementation is in `reference/` (dependency-cruiser 18.9.1 underneath, plus tests). **Adapt it; do not write a new checker.** Monorepos with workspace packages (`packages/*`) are not supported: the hook fails closed there.
 
 How it behaves:
 - **Judges the index, not the working tree.** The pre-commit hook copies the checker out of the index and cruises a snapshot of the whole index. Unstaged edits by other sessions cannot rescue a commit. An unstaged baseline change still blocks one, so commit or discard it.
-- **Shrink-only baselines.** Entries are identified by rule, importing file and imported file, and compared one for one. A rename carries its entries only in the commit that makes it, and only once `--update` rewrites them. `--update` refuses to add entries, and creating a missing baseline needs `--init`. `--base <ref>` compares against the merge base; the pre-push hook runs it.
+- **Shrink-only baselines** (`.dependency-cruiser-known-violations.json` for rule violations, `.module-cycles-baseline.json` for loop edges). Entries are identified by rule, importing file and imported file, and compared one for one. A rename carries its entries only in the commit that makes it, and only once `--update` rewrites them. `--update` refuses to add entries, and creating a missing baseline needs `--init`. `--base <ref>` compares against the merge base; the pre-push hook runs it.
 - **Fails closed** with a readable reason: bad config, zero modules cruised, missing binary ("run `pnpm install`"), a checker that exits without reporting.
 - **Two checks:**
   - dependency-cruiser rules: `no-upward-L<n>`, `not-outside-roots`, `not-to-test`, `not-unresolvable`, `unmapped-module`;
@@ -53,7 +149,7 @@ How it behaves:
 
 ### Steps
 
-1. **Measure first.** Cruise the repo once to JSON, group files by top-level module, and report the module loops (strongly connected components) and the edge counts between modules. Show the owner the numbers.
+1. **Measure by module.** Using the Step 0 JSON, group files by top-level module and report the module loops (strongly connected components) and the edge counts between modules. Show the owner the numbers.
 2. **Propose the layer table; the owner decides it.**
    - Order the modules so the fewest edges point up. The usual shape:
      - 0 pure types and rules
@@ -81,7 +177,7 @@ How it behaves:
    - `assetExtensions` (data files outside the roots that code may import);
    - `tsConfig` (a config that uses `extends` and `paths` aliases works).
    - To make each subfolder of one folder its own module (`src/features/billing`, `src/features/reports`), use a split with an empty keep list: `splits: [{ module: 'src/features', keep: [] }]`.
-   - Delete this repo's entries; do not keep them.
+   - Delete the reference table's entries (they describe the repo the reference came from); do not keep them.
    - If the repo uses npm or yarn instead of pnpm, change `pnpm` in the hook messages and in these steps.
    - Run the bundled tests (`pnpm vitest run tests/arch/`). The tests named `pairwise parity` and the `moduleOf`/`layerOf` parity test check your table; they must pass.
    - Most other tests use fixture repos built for a `lib/` layout and the reference table. On any other layout, expect most of `check-deps.test.ts`, `hooks.test.ts`, `module-graph.test.ts` and the fixture cases in `layer-rules.test.ts` to fail. Port their fixtures to your layout, or keep them running against the reference table (they test the gate's mechanics, not your table). Do not delete them silently: they are the gate's regression tests.
@@ -91,12 +187,12 @@ How it behaves:
    - Insert the lines from `reference/hooks/pre-commit-snippet.sh` into the pre-commit hook, **before** any step that can `exit 0` early. They expect `staged_all=$(git diff --cached --name-only --diff-filter=ACMRD)` above them, so that deletions trigger the check.
    - If a hook already exists, add these blocks to it rather than replacing it. If there is no pre-commit hook, create one: `#!/bin/sh`, then the `staged_all=` line, then the snippet.
    - Make `pre-commit`, `pre-merge-commit` and `pre-push` executable (`chmod +x`). `layer-gate.sh` is sourced and does not need it.
-   - The checker's trigger list (`GATE_PATHS` in `check-deps.mjs`) and `tests/arch/hooks.test.ts` assume the hook folder is `.githooks/`. Use that folder if you can; otherwise change both.
+   - Four places assume the hook folder is `.githooks/`: `GATE_PATHS` and `GRAPH_FORBIDDEN` in `check-deps.mjs`, the `layer_machinery` pattern in `layer-gate.sh`, and `tests/arch/hooks.test.ts`. Use that folder if you can; otherwise change all four, or the "machinery changed" notice misses your hook files.
    - With husky or lefthook, call the same scripts from their config.
    - The three hooks do these jobs:
      - pre-commit checks the index.
      - pre-merge-commit checks the result of a non-fast-forward merge.
-     - pre-push runs the full check on every pushed commit and compares the baselines with the remote. Branches that started before the gate are skipped with a note.
+     - pre-push runs the full check on the tip of each pushed branch and compares its baselines with the remote. Branches that started before the gate are skipped with a note.
 6. **Bootstrap and commit:**
    - Run `pnpm lint:deps --update --init`, then `pnpm lint:deps`.
    - Check the counts against step 1; a large gap means a wrong table, not a clean repo.
@@ -122,19 +218,6 @@ The gate itself does not depend on pnpm or vitest: the hooks run `node scripts/a
 
 - **npm or yarn:** use `npm run lint:deps` / `yarn lint:deps` in every command in these steps, the `prepare` script works unchanged, and change the word `pnpm` in the checker's messages (`UPDATE_HINT` and the two "dependency-cruiser not installed" errors in `check-deps.mjs`). `GATE_PATHS` and the workspace check name `pnpm-workspace.yaml`; on npm or yarn the `workspaces` key in `package.json` is what the monorepo check reads, and it already does.
 - **A repo that tests with `node --test` (or jest):** the bundled tests import only `describe`, `it` and `expect` from vitest and use no mocks. Either add vitest as a devDependency just for them and run `npx vitest run tests/arch/`, or port them: `node:test` for `describe`/`it`, and `node:assert/strict` in place of `expect` (`toBe` → `strictEqual`, `toEqual` → `deepStrictEqual`, `toContain` → `ok(x.includes(...))`, `toMatch` → `match`). Keeping vitest for these five files is the smaller change; say which you chose in the repo's agent instructions.
-
-### Small, flat repos
-
-The layer check works on modules (top-level folders), and loops between files inside one module are its blind spot. A small repo with everything in one or two folders is mostly that blind spot: few modules, so the layer table says little, while the real tangle is file-to-file. For such a repo, use a lighter check instead of this skill:
-
-- dependency-cruiser's built-in `no-circular` rule (file-level circular imports), run in the pre-commit hook, with today's cycles in its own known-violations file (`--ignore-known`). That list does not enforce shrink-only or survive renames (see the comment at the top of the baseline code in `check-deps.mjs`), which is acceptable for a small repo where the list is short and reviewed by eye.
-- Or `madge --circular` as a plain check, if there are no existing cycles to grandfather.
-
-Move up to this skill when the repo grows real layers (data, services, features, screens) worth enforcing.
-
-### Python repos
-
-Not supported yet. import-linter has the pieces (`layers` plus `acyclic_siblings`; `independence` is the wrong contract, because it bans one-way imports too). But no shrink-only baseline has been built or tested for it, and its `ignore_imports` accepts wildcards that would defeat a line-count ratchet. Tell the owner instead of improvising one.
 
 ## When the check blocks you
 

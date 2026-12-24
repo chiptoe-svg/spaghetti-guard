@@ -6,7 +6,7 @@
 # (the roots in scripts/arch/layers.cjs, package.json, tsconfig*.json, pnpm-workspace.yaml,
 # symlinks, the gate's own files).
 # Not stopped: --no-verify, core.hooksPath overrides, an unstaged edit to these hook files;
-# the pre-push hook re-checks every pushed commit in full.
+# the pre-push hook re-checks the tip of each pushed branch in full.
 unset ARCH_ROOT ARCH_TARGETS ARCH_CONFIG ARCH_DEPCRUISE_BIN VITEST
 layer_machinery=$(echo "$staged_all" | grep -E '^(scripts/arch/|\.dependency-cruiser\.cjs$|\.githooks/)')
 if git diff --cached -U0 -- package.json | grep -qE '^[-+].*"lint:deps"'; then
