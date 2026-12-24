@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.3 (2026-12-24)
+
+- README adds a "Cleaning up an existing mess" section that outlines cleanup.md. No change to the code or the skill instructions.
+
 ## v1.2 (2026-12-24)
 
 - README explains the two kinds of spaghetti (between files, inside a function), what this skill does about the first, and which ESLint rules handle the second. No change to the code or the skill instructions.

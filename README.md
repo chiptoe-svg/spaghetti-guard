@@ -21,6 +21,30 @@ A Claude Code skill that keeps a TypeScript or JavaScript codebase from turning 
 
 It is a guard against honest mistakes by people and AI agents, not a security control. Someone determined to get around it can, for example with `git commit --no-verify`. `SKILL.md` lists exactly what it stops and what it doesn't.
 
+## Cleaning up an existing mess
+
+Setting up the guard stops new spaghetti; it doesn't remove the old. `cleanup.md` is the step-by-step guide for that. Every change is a pure move of code that makes the list of exceptions shorter and changes nothing about what the program does.
+
+1. **Before touching anything.** Find out whether the repo's tests or build write to a live database or call paid services; if they do, use only the safe checks. Work in a separate copy of the repo (a git worktree). Record the starting counts. List every exception by kind, and by how many files pass through it.
+2. **Fix the cheapest kinds first:**
+   - types borrowed from screen files;
+   - type-only imports;
+   - small pure functions and constants;
+   - validation schemas;
+   - database query pieces, which move down to the database floor;
+   - database code that calls services or features, which moves up to the feature that uses it most.
+3. **Break the circles.** First find the single imports that hold a whole circle together; removing one of those often frees many areas at once. The order among the remaining features is the owner's decision.
+4. **Avoid the traps:**
+   - moved code can drag server-only code into the browser;
+   - server-action markers change meaning when code moves;
+   - guard tests are policy and are never edited to make a move pass;
+   - test mocks must follow moved files;
+   - never hide an import or change the floor table just to make a count drop.
+5. **Every step:** move the code unchanged, run the type check and the safe tests, update the exception lists (they can only shrink), confirm the move was verbatim, and commit with the before and after counts.
+6. **At the end:** write down each remaining exception and why it stays, report the counts, and get an independent review before merging.
+
+The guide covers the tangle between files only. It doesn't cover breaking up overly complex functions.
+
 ## What other tools do (spaghetti inside a function)
 
 ESLint, which most TypeScript and JavaScript projects already have, ships rules for this:
