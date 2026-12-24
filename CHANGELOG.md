@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.5 (2026-12-24)
+
+- SKILL.md: "Other package managers and test runners" (npm/yarn, node --test or jest) and "Small, flat repos" (point them to a lighter file-level cycle check). No code change.
+
 ## v1.4 (2026-12-24)
 
 - `pnpm lint:deps --graph [file]` writes a Mermaid graph of the modules, one group per layer (optional `names` in the table), upward edges red with their baselined count, loop edges dashed. Read-only; refuses to overwrite anything but its own output; cannot be combined with check flags.

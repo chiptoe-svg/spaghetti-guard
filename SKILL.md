@@ -116,6 +116,22 @@ How it behaves:
 9. **Every worktree and clone needs `pnpm install`** before it can commit to the gated paths. The hook's message says so.
 10. **If the repo has CI, run `pnpm lint:deps --base origin/main` there** on the checked-out commit, using the checker from the base ref if you can. Plain `pnpm lint:deps` cannot see a baseline that was grown and committed: on a clean checkout HEAD and the working tree agree. Without CI, tell the owner that the gate is local only and that pre-push is the backstop.
 
+### Other package managers and test runners
+
+The gate itself does not depend on pnpm or vitest: the hooks run `node scripts/arch/check-deps.mjs` directly, and the checker only needs `dependency-cruiser` and `typescript` in `node_modules`. What assumes pnpm and vitest is text and tooling around it:
+
+- **npm or yarn:** use `npm run lint:deps` / `yarn lint:deps` in every command in these steps, the `prepare` script works unchanged, and change the word `pnpm` in the checker's messages (`UPDATE_HINT` and the two "dependency-cruiser not installed" errors in `check-deps.mjs`). `GATE_PATHS` and the workspace check name `pnpm-workspace.yaml`; on npm or yarn the `workspaces` key in `package.json` is what the monorepo check reads, and it already does.
+- **A repo that tests with `node --test` (or jest):** the bundled tests import only `describe`, `it` and `expect` from vitest and use no mocks. Either add vitest as a devDependency just for them and run `npx vitest run tests/arch/`, or port them: `node:test` for `describe`/`it`, and `node:assert/strict` in place of `expect` (`toBe` → `strictEqual`, `toEqual` → `deepStrictEqual`, `toContain` → `ok(x.includes(...))`, `toMatch` → `match`). Keeping vitest for these five files is the smaller change; say which you chose in the repo's agent instructions.
+
+### Small, flat repos
+
+The layer check works on modules (top-level folders), and loops between files inside one module are its blind spot. A small repo with everything in one or two folders is mostly that blind spot: few modules, so the layer table says little, while the real tangle is file-to-file. For such a repo, use a lighter check instead of this skill:
+
+- dependency-cruiser's built-in `no-circular` rule (file-level circular imports), run in the pre-commit hook, with today's cycles in its own known-violations file (`--ignore-known`). That list does not enforce shrink-only or survive renames (see the comment at the top of the baseline code in `check-deps.mjs`), which is acceptable for a small repo where the list is short and reviewed by eye.
+- Or `madge --circular` as a plain check, if there are no existing cycles to grandfather.
+
+Move up to this skill when the repo grows real layers (data, services, features, screens) worth enforcing.
+
 ### Python repos
 
 Not supported yet. import-linter has the pieces (`layers` plus `acyclic_siblings`; `independence` is the wrong contract, because it bans one-way imports too). But no shrink-only baseline has been built or tested for it, and its `ignore_imports` accepts wildcards that would defeat a line-count ratchet. Tell the owner instead of improvising one.
