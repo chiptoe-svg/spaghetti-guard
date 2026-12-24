@@ -1,6 +1,6 @@
 # spaghetti-guard — working rules for Claude Code sessions
 
-This repo is a Claude Code skill: `SKILL.md`, `cleanup.md`, `README.md`, `CHANGELOG.md`, and the working implementation in `reference/` (dependency-cruiser checker, git hooks, measure script, tests). Read `HANDOFF.md` (local only, not in git) first if it exists.
+This repo is a Claude Code skill: `SKILL.md`, `cleanup.md`, `README.md`, `CHANGELOG.md`, and the working implementation in `reference/` (dependency-cruiser checker, git hooks, measure script, tests). Read `docs/MAINTAINING.md` first: history, decisions already made, known limits and the backlog. A local-only `HANDOFF.md` may also exist on the owner's machine with private details.
 
 ## Two copies, one rule
 

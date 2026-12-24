@@ -1,0 +1,39 @@
+# Maintaining spaghetti-guard
+
+For whoever develops this skill next. Working rules are in `CLAUDE.md`; this page is the history, the decisions already made, the known limits and the backlog.
+
+## Where things are
+
+- Releases are git tags (`v1.0` … `v1.7`); `CHANGELOG.md` says what each changed.
+- The skill is installed on a machine as a clone at `~/.claude/skills/spaghetti-guard`, pinned to the latest tag. Develop in a separate clone, never in the installed one.
+- The first adopting repo (a single-package Next.js app, the "live install" in the docs) runs the full gate and is the main test bed. Adopting repos copy `reference/` at a tag and report problems as GitHub issues here.
+
+## History
+
+Built as a layer + module-loop gate for that first repo: dependency-cruiser rules, shrink-only baselines, a snapshot of the git index, and pre-commit / pre-merge-commit / pre-push hooks. Two adversarial reviews hardened it (v1.0). v1.4 added the Mermaid layer graph and the shortest-chain loop message. A prior-art survey of about 40 tools found none doing the whole job; dependency-cruiser's own shrink-only baseline was tested and rejected (it lets growth through, drops a renamed file's entries, and silently creates a missing baseline). Trials on four other repos (a flat-src TS app, a small `node --test` app, a Python service, a small Python repo with a subprocess boundary) adopted nothing, so v1.6 made the skill start with "measure, then pick" (none / one rule / cycles / layers / Python via import-linter), with each recommended config tested. v1.7 added `reference/measure.mjs` (Step 0 with no layer table), type-only counts, package-manager-neutral messages, `.husky/` support and `sh -e` safe hooks. In the first repo the gate took module loops from 178 to 0 and upward imports from 62 to 1.
+
+## Decided, with reasons (reopen only with new evidence)
+
+- **No default layer for unknown modules:** it would let new code land on the wrong layer, which `unmapped-module` exists to stop.
+- **No "this loop comes only from grouping" message:** in the first repo nearly the whole real 32-module loop had no file-level circle under it, yet took about 19 commits to remove.
+- **Type-only imports still count** as violations; they are labeled, not exempt.
+- **No package-manager or test-runner settings in the TABLE:** the shell hooks cannot read it; messages are neutral instead.
+- **Python:** import-linter as it is (layers + acyclic_siblings, exact `ignore_imports`); no shrink-only ratchet built for it, since no case has needed one.
+- **Monorepos:** recommend Nx `enforce-module-boundaries` or eslint-plugin-boundaries, not this skill.
+
+## Known limits (also in SKILL.md)
+
+`--no-verify` and `core.hooksPath` overrides; imports built at runtime; coupling without an import; loops between files inside one module (add the cycles profile); re-exports through an already-baselined edge; one-for-one reuse of an exemption; `import('x').T` not counted as type-only; lefthook and pre-commit-framework config changes give no machinery notice; pre-push checks branch tips, not every commit in between.
+
+## Backlog, in order
+
+1. **v1.8: make this repo self-contained.** Today `reference/tests` only run inside an adopting repo (they assume that repo's `lib/` layout and layer table). Add a `package.json` (pinned dependency-cruiser 18.9.1, typescript 5, vitest), fixture repos with their own table under `reference/tests/fixtures`, and run all of the roughly 170 tests from here. Until then, a change can only be tested by copying `reference/` into an adopting repo.
+2. **Prefix modules for flat repos,** only on a real request: unmatched files must still fail, prefixes may not overlap, no catch-all.
+3. **Maybe:** a `no-circular` rule inside the shrink-only baseline, after testing that dependency-cruiser reports cycle entries stably from run to run.
+4. **Possible sibling skills (not this repo):** a self-trimming project state file (summary / recent history / next session, kept under 12 KB by a hook) and an ESLint "no worse than today" ratchet (bulk suppressions plus a staged-file pre-commit step). Both exist in the first repo.
+
+## Useful facts found along the way
+
+- With npm's `ignore-scripts=true`, a plain `npm rebuild <pkg>` obeys it too: it reports success and builds nothing; use `npm rebuild <pkg> --ignore-scripts=false`.
+- dependency-cruiser needs `typescript` installed or it cruises zero modules; the checker and `measure.mjs` fail loudly on zero modules.
+- Under `sh -e` (husky's runner), `x=$(... | grep ...)` aborts the hook when grep finds nothing; append `|| true`.
