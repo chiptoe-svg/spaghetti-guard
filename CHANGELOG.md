@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.4 (2026-12-24)
+
+- `pnpm lint:deps --graph [file]` writes a Mermaid graph of the modules, one group per layer (optional `names` in the table), upward edges red with their baselined count, loop edges dashed. Read-only; refuses to overwrite anything but its own output; cannot be combined with check flags.
+- A blocked module loop prints the shortest chain that closes it, one example import per hop, each marked new or already baselined. Idea from @tantaman's sqlite-mvcc compiler.
+- Clearer error for a malformed loop baseline.
+- Recorded, with evidence, why the baseline is not delegated to dependency-cruiser's `--baseline-mode shrink-only` (it lets growth through, drops renamed entries and creates a missing baseline silently).
+- README: related tools, credit, ESLint bulk suppressions for function complexity. MIT license.
+- Adversarial review: accept with fixes; all fixed. Tests: 124.
+
 ## v1.3 (2026-12-24)
 
 - README adds a "Cleaning up an existing mess" section that outlines cleanup.md. No change to the code or the skill instructions.

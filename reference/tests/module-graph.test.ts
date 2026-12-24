@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cycleEdges, moduleEdges } from '../../scripts/arch/module-graph.mjs';
+import { adjacency, cycleEdges, moduleEdgeFiles, moduleEdges, shortestPath } from '../../scripts/arch/module-graph.mjs';
 
 describe('cycleEdges', () => {
   it('keeps only edges inside a strongly connected component', () => {
@@ -80,5 +80,62 @@ describe('moduleEdges path matching (C2)', () => {
       ],
     };
     expect(moduleEdges(cruise)).toEqual([['lib/db', 'lib/catalog']]);
+  });
+});
+
+describe('shortestPath (v1.4 loop chain)', () => {
+  it('finds the shortest module chain by BFS, not the first one found', () => {
+    const edges: [string, string][] = [
+      ['b', 'c'],
+      ['c', 'd'],
+      ['d', 'a'],
+      ['b', 'a'],
+    ];
+    expect(shortestPath(edges, 'b', 'a')).toEqual(['b', 'a']);
+    expect(shortestPath(edges, 'c', 'a')).toEqual(['c', 'd', 'a']);
+  });
+  it('returns null when there is no path', () => {
+    expect(shortestPath([['a', 'b']], 'b', 'a')).toBeNull();
+  });
+});
+
+describe('moduleEdgeFiles (v1.4)', () => {
+  it('counts distinct file edges per module edge and keeps the first file pair as the example', () => {
+    const cruise = {
+      modules: [
+        {
+          source: 'lib/db/q.ts',
+          dependencies: [
+            { resolved: 'lib/catalog/d.ts', coreModule: false },
+            { resolved: 'lib/catalog/c.ts', coreModule: false },
+          ],
+        },
+        { source: 'lib/db/a.ts', dependencies: [{ resolved: 'lib/catalog/c.ts', coreModule: false }] },
+      ],
+    };
+    const m = moduleEdgeFiles(cruise);
+    expect(m.get('lib/db\u0000lib/catalog')).toEqual({ count: 3, example: ['lib/db/a.ts', 'lib/catalog/c.ts'] });
+  });
+});
+
+describe('shortestPath is breadth-first (I3, M5)', () => {
+  it('returns the shorter chain even when depth-first in sorted order finds a longer one first', () => {
+    // From b, sorted neighbours are c then z: depth-first finds b c d a before b z a.
+    const edges: [string, string][] = [
+      ['b', 'c'],
+      ['c', 'd'],
+      ['d', 'a'],
+      ['b', 'z'],
+      ['z', 'a'],
+    ];
+    expect(shortestPath(edges, 'b', 'a')).toEqual(['b', 'z', 'a']);
+  });
+  it('takes a prebuilt adjacency map, built once per run', () => {
+    const adj = adjacency([
+      ['b', 'c'],
+      ['c', 'a'],
+    ]);
+    expect(adj.get('b')).toEqual(['c']);
+    expect(shortestPath(adj, 'b', 'a')).toEqual(['b', 'c', 'a']);
   });
 });

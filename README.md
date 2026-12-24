@@ -59,13 +59,36 @@ ESLint, which most TypeScript and JavaScript projects already have, ships rules 
 
 The `eslint-plugin-sonarjs` plugin adds `cognitive-complexity`, a score that tracks how hard code is to read more closely than the raw path count.
 
-Because these are judgment calls, turn them on as **warnings**, not blocks, and tune the limits to the codebase. Borrowing this skill's idea, a team can also adopt "no worse than today": functions already over the limit may not grow, and new functions must stay under it. That is a possible future addition, not something this skill does yet.
+Because these are judgment calls, turn them on as **warnings** at first, and tune the limits to the codebase. To make them blocking without fixing every old function first, use a "no worse than today" list, the same idea this skill uses for imports:
+
+- **ESLint bulk suppressions** (built into recent ESLint 9 releases: `eslint --suppress-rule complexity`) record today's count of violations per rule per file in `eslint-suppressions.json`. A file whose count goes up fails, and entries that are no longer needed fail until pruned.
+- **eslint-seatbelt** does the same with a line-per-entry file that merges more easily, and freezes the counts in CI.
+
+Both count per file, not per function, so a new complex function can hide behind an old one that was fixed in the same file. Neither checks whether the list itself was edited to grow. This skill does not set these up.
+
+## Related tools (spaghetti between files)
+
+| Tool | What it does | How it differs from this skill |
+|---|---|---|
+| [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) | Import rules and graphs for JS/TS | This skill is built on it. Its own known-violations list can shrink-only, but it does not notice a list that was grown and committed, and does not handle renames. |
+| [eslint-plugin-boundaries](https://github.com/javierbrea/eslint-plugin-boundaries), Nx `enforce-module-boundaries`, Sheriff | Boundary rules between folders or packages | No grandfathering of today's violations, so they suit new code or code that is already clean. |
+| Madge, `import/no-cycle` | Find import circles | File-level circles, not circles between areas. |
+| ArchUnitTS, ts-arch | Architecture rules written as tests | No built-in grandfathering. Java's ArchUnit has one (`FreezingArchRule`), a direct ancestor of this idea. |
+| import-linter, Tach (Python) | Layer contracts for Python | The reason this skill says Python is not supported yet: no shrink-only list built and tested for them. |
+
+What this skill adds is the protection around the list of exceptions: it is checked against the remote branch, on exactly what is staged, on merges and on every pushed commit, across renames, and against imports that route around the check.
+
+## Credit
+
+The core idea, a package graph in strict layers that never invert, generated from the real code and used to block violations, comes from [a post](https://x.com/tantaman/status/2135392044642365885) by Matt ([@tantaman](https://x.com/tantaman)) and his [sqlite-mvcc](https://github.com/tantaman/sqlite-mvcc) project, where the compiler itself rejects undeclared or forbidden package dependencies and prints the shortest chain that causes them. The shortest-chain message in this skill's loop check is borrowed from there.
+
+Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) (the import analysis underneath), ArchUnit's `FreezingArchRule`, and the ratchet approach behind ESLint bulk suppressions and [eslint-seatbelt](https://github.com/justjake/eslint-seatbelt).
 
 ## What's in the box
 
 - `SKILL.md`: what the guard stops and doesn't, setup steps, and what to do when a commit is blocked.
 - `cleanup.md`: how to remove the existing exceptions safely, cheapest first.
-- `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push) and 92 tests.
+- `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push), a layer graph generator (`pnpm lint:deps --graph`) and 124 tests.
 
 Supported: single-package TypeScript or JavaScript repos. Not supported yet: monorepos with workspace packages, where the hook refuses to run rather than guess, and Python.
 

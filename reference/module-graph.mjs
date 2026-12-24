@@ -24,6 +24,68 @@ export function moduleEdges(cruiseJson) {
   return [...seen.values()].sort(byEdge);
 }
 
+/**
+ * dependency-cruiser JSON -> Map `${from}\u0000${to}` -> { count, example } for every module edge
+ * moduleEdges reports: `count` distinct file imports behind it, `example` the first [file, file]
+ * pair in sort order.
+ */
+export function moduleEdgeFiles(cruiseJson) {
+  const out = new Map();
+  const pairs = new Set();
+  for (const mod of cruiseJson.modules) {
+    const from = moduleOf(mod.source);
+    if (from === null) continue;
+    for (const dep of mod.dependencies) {
+      if (dep.coreModule || dep.couldNotResolve) continue;
+      const to = moduleOf(dep.resolved);
+      if (to === null || to === from) continue;
+      const pair = `${mod.source}\u0000${dep.resolved}`;
+      if (pairs.has(pair)) continue;
+      pairs.add(pair);
+      const key = `${from}\u0000${to}`;
+      const cur = out.get(key);
+      const example = [mod.source, dep.resolved];
+      if (!cur) out.set(key, { count: 1, example });
+      else {
+        cur.count++;
+        if (byEdge(example, cur.example) < 0) cur.example = example;
+      }
+    }
+  }
+  return out;
+}
+
+/** Edges -> Map node -> successors in sorted order. Build it once and pass it to shortestPath. */
+export function adjacency(edges) {
+  const adj = new Map();
+  for (const [from, to] of [...edges].sort(byEdge)) {
+    if (!adj.has(from)) adj.set(from, []);
+    adj.get(from).push(to);
+  }
+  return adj;
+}
+
+/** Shortest node chain start -> ... -> goal (BFS), or null. `graph`: edges or an adjacency() map. */
+export function shortestPath(graph, start, goal) {
+  const adj = graph instanceof Map ? graph : adjacency(graph);
+  const prev = new Map([[start, null]]);
+  const queue = [start];
+  while (queue.length > 0) {
+    const v = queue.shift();
+    if (v === goal) {
+      const chain = [];
+      for (let n = goal; n !== null; n = prev.get(n)) chain.unshift(n);
+      return chain;
+    }
+    for (const w of adj.get(v) ?? []) {
+      if (prev.has(w)) continue;
+      prev.set(w, v);
+      queue.push(w);
+    }
+  }
+  return null;
+}
+
 /** Edges whose both ends lie in the same strongly connected component of size > 1 (Tarjan). */
 export function cycleEdges(edges) {
   const adj = new Map();

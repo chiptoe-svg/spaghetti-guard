@@ -283,6 +283,67 @@ describe('module loops end to end', () => {
   });
 });
 
+describe('module loop shortest chain (v1.4)', () => {
+  it('a blocked loop edge prints the shortest chain that closes it, with one file import per hop', () => {
+    const { dir } = fixture();
+    mkdirSync(path.join(dir, 'lib/mid'), { recursive: true });
+    writeFileSync(path.join(dir, 'lib/mid/m.ts'), "import { b } from '../low/b';\nexport const m = b;\n");
+    writeFileSync(path.join(dir, 'lib/high/a.ts'), "import { m } from '../mid/m';\nexport const a = m;\n");
+    expect(run(dir, '--update', '--init').code).toBe(0);
+    violate(dir); // low -> high closes high -> mid -> low
+    const r = run(dir);
+    expect(r.code).toBe(1);
+    // A fresh loop makes all three edges new to the cycles baseline; the first in sort order
+    // carries the chain.
+    expect(r.out).toContain('loop: lib/high → lib/mid → lib/low → lib/high');
+    expect(r.out).toContain('lib/low → lib/high: lib/low/b.ts imports lib/high/a.ts');
+    expect(r.out).toContain('lib/high → lib/mid: lib/high/a.ts imports lib/mid/m.ts');
+    expect(r.out).toContain('lib/mid → lib/low: lib/mid/m.ts imports lib/low/b.ts');
+    // The three new loop edges are one loop: its chain is printed once.
+    expect(r.out.split('\n').filter((l) => l.includes('loop: '))).toHaveLength(1);
+  });
+});
+
+describe('loop messages tell new edges from baselined ones (M4)', () => {
+  it('a new module joining a baselined loop: hops marked new or baselined, the second edge says same loop', () => {
+    const { dir } = fixture();
+    const x = (m: string, to: string) => {
+      mkdirSync(path.join(dir, `lib/${m}`), { recursive: true });
+      writeFileSync(path.join(dir, `lib/${m}/x.ts`), `${to.split(',').map((t, i) => `import { x as y${i} } from '../${t}/x';`).join('\n')}\nexport const x = () => [${to.split(',').map((_, i) => `y${i}`).join(', ')}];\n`);
+    };
+    x('a', 'b');
+    x('b', 'a');
+    expect(run(dir, '--update', '--init').code).toBe(0);
+    expect(JSON.parse(read(dir, CYCLES_FILE))).toEqual([
+      ['lib/a', 'lib/b'],
+      ['lib/b', 'lib/a'],
+    ]);
+    x('b', 'a,c');
+    x('c', 'a');
+    const r = run(dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('loop: lib/b → lib/c → lib/a → lib/b');
+    expect(r.out).toContain('lib/b → lib/c: lib/b/x.ts imports lib/c/x.ts  (new)');
+    expect(r.out).toContain('lib/c → lib/a: lib/c/x.ts imports lib/a/x.ts  (new)');
+    expect(r.out).toContain('lib/a → lib/b: lib/a/x.ts imports lib/b/x.ts  (in the cycles baseline, now part of a larger loop)');
+    expect(r.out).toContain('module-loop lib/c -> lib/a  (same loop as above)');
+  });
+});
+
+describe('malformed loop baseline (M6)', () => {
+  it.each([
+    ['not JSON', '[["lib/a",'],
+    ['not a list of module pairs', '[{"from":"lib/a"}]'],
+  ])('%s: a readable error naming the file', (_label, body) => {
+    const { dir } = fixture();
+    expect(run(dir, '--update', '--init').code).toBe(0);
+    writeFileSync(path.join(dir, CYCLES_FILE), body);
+    const r = run(dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`${CYCLES_FILE} is malformed`);
+  });
+});
+
 describe('unmapped lookalikes', () => {
   it('lib/app, lib/components, lib/middleware, lib/instrumentation are unmapped-module', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'unmapped-'));

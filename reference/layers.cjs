@@ -37,6 +37,8 @@ const TABLE = {
     ],
     /* 4 Interface */ ['app', 'components', 'middleware', 'instrumentation'],
   ],
+  // Optional layer names by layer number, used only in the --graph picture.
+  names: ['Foundation', 'Data', 'Services', 'Features', 'Interface'],
   // Test files (regex, any depth): never followed or checked; other code may not import them.
   testPaths: ['\\.test\\.[cm]?[jt]sx?$', '(^|/)__tests__/'],
   // Extensions of non-code files outside the roots that root files may import (data only).

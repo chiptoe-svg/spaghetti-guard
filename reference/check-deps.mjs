@@ -6,6 +6,8 @@
 //                                                    committed baselines may not grow versus
 //                                                    `git merge-base <ref> <head>` (pre-push, CI)
 //   node scripts/arch/check-deps.mjs --tree <dir>    check an exported commit (pre-push)
+//   node scripts/arch/check-deps.mjs --graph [file]  write a Mermaid module graph (default
+//                                                    arch-graph.md); read-only, never fails on violations
 // Rule violations come from dependency-cruiser (.dependency-cruiser.cjs); module loops come
 // from module-graph.mjs. A baseline entry is identified by {rule name, from, to}. A rename in
 // the commit being made carries its entries along, and that commit must rewrite the baselines.
@@ -15,7 +17,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import layers from './layers.cjs';
-import { cycleEdges, moduleEdges } from './module-graph.mjs';
+import { adjacency, cycleEdges, moduleEdgeFiles, moduleEdges, shortestPath } from './module-graph.mjs';
 
 // ARCH_ROOT / ARCH_TARGETS / ARCH_CONFIG / ARCH_DEPCRUISE_BIN aim the gate at a test fixture.
 // They are honored only under vitest, so they cannot switch the real gate off.
@@ -72,6 +74,26 @@ function targets() {
   if (testEnv('ARCH_TARGETS')) return testEnv('ARCH_TARGETS').split(',');
   return layers.TABLE.roots.map((r) => r.path).filter((p) => existsSync(path.join(cruiseRoot, p)));
 }
+
+// ---- baseline write/compare ----
+// Why this is ours and not dependency-cruiser's `--baseline --baseline-mode shrink-only`
+// (checked by running depcruise 18.9.1 on a fixture, 2026-12-24). Plain check mode already
+// uses its `--ignore-known`; the write/compare side cannot be delegated because:
+//  - shrink-only with a NEW violation exits 0. It rewrites the file with identical bytes and
+//    reports the growth only on stderr, as
+//    "new     : 1 (running in 'shrink-only' mode => not added to the baseline)".
+//    `--update` must exit 1 and leave both files untouched.
+//  - No rename handling: after `git mv` of a file holding a baselined import, check fails
+//    (old entry stale, renamed import a new error) and shrink-only DROPS the entry, so the
+//    import can never be re-baselined. We carry entries through renames.
+//  - A missing baseline is silently created (empty) by shrink-only; we refuse without --init.
+//  - It compares one file with the tree being cruised only: no HEAD/index/working-copy
+//    comparison, no `--base <ref>`, so the git ratchet and the multiset counting of entries
+//    across those versions (a hand-added duplicate is growth) stay ours either way.
+//  - `options.baseline.staleEntriesSeverity: 'error'` would make stale entries fail check,
+//    which contradicts the gate's rule that a fixed violation never blocks a commit.
+// Delegating would remove only update()'s ~15-line growth diff and need all of the above rebuilt
+// around it by parsing its stderr summary, so it was not done.
 
 function stable(v) {
   if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
@@ -202,7 +224,19 @@ function depcruise(args) {
 
 function readList(file) {
   const p = path.join(cruiseRoot, file);
-  return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
+  if (!existsSync(p)) return null;
+  const bad = (why) => new Error(`${file} is malformed: ${why}; restore it from git (git checkout -- ${file})`);
+  let list;
+  try {
+    list = JSON.parse(readFileSync(p, 'utf8'));
+  } catch (e) {
+    throw bad(`not JSON (${e.message})`);
+  }
+  if (!Array.isArray(list)) throw bad('expected a JSON list');
+  if (file === CYCLES && !list.every((e) => Array.isArray(e) && e.length === 2 && e.every((m) => typeof m === 'string'))) {
+    throw bad('expected a list of [from, to] module pairs');
+  }
+  return list;
 }
 
 function parseCruise(r) {
@@ -377,10 +411,38 @@ function checkGraph(fail, hasFailed, renamesTo) {
     fail(`${v.rule.name} ${v.from}${v.to && v.to !== v.from ? ` -> ${v.to}` : ''}  (${hintFor(v.rule.name)})`);
   }
   const base = readList(CYCLES) ?? [];
-  const loops = addedEntries(base, cycleEdges(moduleEdges(json)));
+  const edges = moduleEdges(json);
+  const loops = addedEntries(base, cycleEdges(edges));
   // With rule violations present, a long loop list mostly repeats them; show the first few.
   const shown = ruleViolations > 0 ? loops.slice(0, 5) : loops;
-  for (const [from, to] of shown) fail(`module-loop ${from} -> ${to}  (${HINT})`);
+  if (shown.length > 0) {
+    const adj = adjacency(edges);
+    const files = moduleEdgeFiles(json);
+    const key = (a, b) => `${a}\u0000${b}`;
+    const isNew = new Set(loops.map(([a, b]) => key(a, b)));
+    const explained = new Set();
+    for (const [from, to] of shown) {
+      // Print each loop once: a new edge already on a printed chain is the same loop.
+      if (explained.has(key(from, to))) {
+        fail(`module-loop ${from} -> ${to}  (same loop as above)`);
+        continue;
+      }
+      fail(`module-loop ${from} -> ${to}  (${HINT})`);
+      // The shortest chain back from `to` to `from` is the loop this edge closes. A hop not
+      // new to the cycles baseline was an accepted loop that this change made larger.
+      const back = shortestPath(adj, to, from);
+      if (!back) continue;
+      const chain = [from, ...back];
+      fail(`  loop: ${chain.join(' → ')}`);
+      for (let i = 0; i + 1 < chain.length; i++) {
+        const k = key(chain[i], chain[i + 1]);
+        explained.add(k);
+        const ex = files.get(k)?.example;
+        const tag = isNew.has(k) ? 'new' : 'in the cycles baseline, now part of a larger loop';
+        if (ex) fail(`    ${chain[i]} → ${chain[i + 1]}: ${ex[0]} imports ${ex[1]}  (${tag})`);
+      }
+    }
+  }
   if (loops.length > shown.length) fail(`... and ${loops.length - shown.length} more module-loop edges`);
   if (renamesTo) {
     for (const { file, added, source, deleted } of checkBaselineGrowth(ROOT, [KNOWN, CYCLES])) {
@@ -422,6 +484,58 @@ function checkBase(ref, head = 'HEAD') {
   return failed ? 1 : 0;
 }
 
+const GRAPH_DEFAULT = 'arch-graph.md';
+// Paths --graph never writes, even when missing: the gate's code, hooks and baselines.
+const GRAPH_FORBIDDEN = /^(scripts\/arch\/|\.githooks\/)/;
+
+/** Real path of `p`, or of its nearest existing parent joined with the rest when it is missing. */
+function realish(p) {
+  const rest = [];
+  let cur = p;
+  while (!existsSync(cur) && path.dirname(cur) !== cur) {
+    rest.unshift(path.basename(cur));
+    cur = path.dirname(cur);
+  }
+  return path.join(realpathSync(cur), ...rest);
+}
+
+/**
+ * --graph [file]: write the module graph as Mermaid. Reads the baselines, never writes or
+ * judges them, and overwrites only a graph file it wrote itself.
+ * graph.mjs is loaded only here: the hooks copy just the checker's own three files.
+ */
+async function writeGraph(file) {
+  const { GRAPH_HEADER, mermaidGraph } = await import('./graph.mjs');
+  const out = file ? path.resolve(file) : path.join(ROOT, GRAPH_DEFAULT);
+  const rel = path.relative(realpathSync(ROOT), realish(out)).split(path.sep).join('/');
+  if (GRAPH_FORBIDDEN.test(rel) || rel === KNOWN || rel === CYCLES) {
+    console.error(`refusing to write the graph to ${rel}: the gate's own files and baselines are never written by --graph`);
+    return 1;
+  }
+  if (existsSync(out)) {
+    const ours = lstatSync(out).isFile() && readFileSync(out, 'utf8').split('\n', 1)[0] === GRAPH_HEADER;
+    if (!ours) {
+      console.error(`refusing to overwrite ${out}: it is not a graph written by --graph (first line is not "${GRAPH_HEADER}")`);
+      return 1;
+    }
+  }
+  const json = cruiseForModules();
+  const key = (a, b) => `${a}\u0000${b}`;
+  const baselined = new Map();
+  for (const e of readList(KNOWN) ?? []) {
+    const rule = typeof e?.rule === 'object' && e.rule ? e.rule.name : e?.rule;
+    if (typeof rule !== 'string' || !rule.startsWith('no-upward')) continue;
+    const from = layers.moduleOf(e.from);
+    const to = layers.moduleOf(e.to);
+    if (from === null || to === null || from === to) continue;
+    baselined.set(key(from, to), (baselined.get(key(from, to)) ?? 0) + 1);
+  }
+  const loops = new Set(cycleEdges(moduleEdges(json)).map(([a, b]) => key(a, b)));
+  writeFileSync(out, mermaidGraph(moduleEdgeFiles(json), { baselined, loops }));
+  console.log(`wrote ${out}`);
+  return 0;
+}
+
 // Compare real paths: the hook runs a copy under $TMPDIR, and /var -> /private/var on macOS
 // made a plain comparison skip the whole check silently (exit 0).
 const isMain = () => {
@@ -437,7 +551,12 @@ if (isMain()) {
     const argv = process.argv.slice(2);
     const has = (f) => argv.includes(f);
     const val = (f) => argv[argv.indexOf(f) + 1];
-    if (has('--tree')) code = checkTree(val('--tree'));
+    const modes = ['--update', '--init', '--staged', '--tree', '--base', '--head'].filter(has);
+    if (has('--graph') && modes.length > 0) {
+      console.error(`--graph cannot be combined with ${modes.join(', ')}: it only draws the working tree; run the check separately`);
+      code = 1;
+    } else if (has('--graph')) code = await writeGraph(val('--graph')?.startsWith('--') ? undefined : val('--graph'));
+    else if (has('--tree')) code = checkTree(val('--tree'));
     else if (has('--base')) code = checkBase(val('--base'), has('--head') ? val('--head') : 'HEAD');
     else code = has('--update') ? update(has('--init')) : check(has('--staged'));
   } catch (e) {

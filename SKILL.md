@@ -65,7 +65,8 @@ How it behaves:
    - A folder that mixes kinds (an `ai/` folder holding both provider plumbing and feature code) can be split by path without moving files.
    - The table is the one decision that is expensive to change later.
 3. **Copy `reference/` into the repo:**
-   - `layers.cjs`, `module-graph.mjs` and `check-deps.mjs` go to `scripts/arch/`.
+   - `layers.cjs`, `module-graph.mjs`, `check-deps.mjs` and `graph.mjs` go to `scripts/arch/`.
+   - Add `/arch-graph.md` to `.gitignore` (the generated graph is not committed).
    - `dependency-cruiser.cjs` goes to `.dependency-cruiser.cjs`.
    - `tests/*` goes to `tests/arch/`.
    - Add the devDependencies: exact-pinned `dependency-cruiser@18.9.1`, `typescript` (5.x; without it dependency-cruiser cruises nothing and the check says "zero modules"), and `vitest` for the bundled tests.
@@ -75,6 +76,7 @@ How it behaves:
    - `roots` (scanned folders or single files, each `self` or `children`);
    - `splits`;
    - `layers` (every module exactly once);
+   - `names` (optional, one short name per layer, used as graph titles);
    - `testPaths` (add `.spec.` or helper folders the repo uses);
    - `assetExtensions` (data files outside the roots that code may import);
    - `tsConfig` (a config that uses `extends` and `paths` aliases works).
@@ -98,6 +100,7 @@ How it behaves:
 6. **Bootstrap and commit:**
    - Run `pnpm lint:deps --update --init`, then `pnpm lint:deps`.
    - Check the counts against step 1; a large gap means a wrong table, not a clean repo.
+   - Run `pnpm lint:deps --graph` and show the owner `arch-graph.md` (it renders on GitHub): one group per layer, upward edges red with how many are baselined, loop edges dashed. It is read-only and refuses to overwrite anything but its own output.
    - Commit the baselines, scripts, config and hooks together.
 7. **Red-proof the live gate:**
    - Add one upward import in a new file, stage it, and run `git commit`. It must be refused, naming the rule and the file.
@@ -128,7 +131,7 @@ The message names the rule and the import.
 | `not-to-test` | Production code imported a test file or helper. Move the shared helper out of the test path. |
 | `not-unresolvable` | Fix the import path. If a package truly needs a resolver option, that is a table change for the owner. |
 | `unmapped-module` | A new top-level folder or file. Adding it to the table is the owner's decision; propose a layer and ask. |
-| `module-loop` | Your new import closes a loop, or adds an edge inside an existing one (even if your change shrinks it elsewhere). Extract the shared piece down a layer, or ask. |
+| `module-loop` | Your new import closes a loop, or adds an edge inside an existing one (even if your change shrinks it elsewhere). The message prints the shortest chain that closes the loop, with one example import per hop, each marked new or already baselined. Extract the shared piece down a layer, or ask. |
 | `baseline missing` / `baseline grown` | Never regenerate a baseline to absorb a violation. If an unstaged baseline edit from someone else blocks you, leave it to its owner and ask. |
 | `could not run` | Usually `pnpm install` is missing in this worktree. Fix the environment; never bypass. |
 | `layer-gate machinery changed` (notice) | Not a block. Tell the owner, who must approve the commit. |
