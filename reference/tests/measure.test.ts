@@ -1,0 +1,332 @@
+// scripts/arch/measure.mjs: SKILL.md Step 0 (measure, then pick) without a layer table.
+// Most cases feed a saved cruise through --from; one runs dependency-cruiser for real.
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+
+// These tests start git and node processes; under a parallel run they can pass vitest's 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
+
+const ROOT = path.resolve(__dirname, '../..');
+const SCRIPT = path.join(ROOT, 'scripts/arch/measure.mjs');
+
+type Dep = { module?: string; resolved: string; dependencyTypes: string[]; coreModule?: boolean; couldNotResolve?: boolean };
+/** file -> imports; a target written `type:x.ts` is an `import type`, `unres:spec` an import that did not resolve. */
+function cruise(graph: Record<string, string[]>) {
+  const modules = Object.entries(graph).map(([source, deps]) => ({
+    source,
+    dependencies: deps.map((d): Dep => {
+      const typeOnly = d.startsWith('type:');
+      const resolved = typeOnly ? d.slice(5) : d;
+      if (d.startsWith('unres:')) return { module: d.slice(6), resolved: d.slice(6), dependencyTypes: ['unknown'], couldNotResolve: true };
+      if (resolved === 'node:fs') return { resolved: 'fs', dependencyTypes: ['core', 'import'], coreModule: true };
+      return { resolved, dependencyTypes: typeOnly ? ['local', 'type-only', 'import'] : ['local', 'import'] };
+    }),
+  }));
+  return { summary: { violations: [] }, modules };
+}
+
+function measure(graph: object | null, args: string[], setup?: (dir: string) => void) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'measure-'));
+  setup?.(dir);
+  const from = path.join(dir, 'graph.json');
+  if (graph) writeFileSync(from, JSON.stringify(graph));
+  const r = spawnSync('node', [SCRIPT, ...(graph ? ['--from', from] : []), ...args], { cwd: dir, encoding: 'utf8' });
+  const out = `${r.stdout}${r.stderr}`;
+  return { code: r.status, out, json: () => JSON.parse(r.stdout) };
+}
+
+/** n files with no imports under `folder`. */
+const plain = (folder: string, n: number, prefix = 'f') =>
+  Object.fromEntries(Array.from({ length: n }, (_, i) => [`${folder}/${prefix}${i}.ts`, [] as string[]]));
+
+describe('measure.mjs (Step 0 without a table)', () => {
+  it('a flat repo with a file circle picks cycles', () => {
+    const g = cruise({
+      ...plain('src', 10),
+      'src/a.ts': ['src/b.ts', 'node:fs'],
+      'src/b.ts': ['src/a.ts'],
+      'src/util/u.ts': [],
+    });
+    const r = measure(g, ['--json', 'src']);
+    expect(r.code, r.out).toBe(0);
+    const j = r.json();
+    expect(j.files).toBe(13);
+    expect(j.codeFolders).toBe(2);
+    expect(j.flattest).toEqual({ folder: 'src', files: 12, share: 12 / 13 });
+    expect(j.fileCycles.all).toEqual({ count: 1, cycles: [['src/a.ts', 'src/b.ts']] });
+    expect(j.pick.pick).toBe('cycles');
+    const text = measure(g, ['src']);
+    expect(text.out).toMatch(/^pick: cycles — /m);
+  });
+
+  it('a tiny clean repo picks none', () => {
+    const r = measure(cruise({ ...plain('src', 5), 'src/a.ts': ['src/f0.ts'] }), ['--json', 'src']);
+    expect(r.code, r.out).toBe(0);
+    const j = r.json();
+    expect(j.fileCycles.all.count).toBe(0);
+    expect(j.folderLoops).toEqual([]);
+    expect(j.pick.pick).toBe('none');
+    expect(j.pick.reason).toContain('under about 50 files');
+  });
+
+  it('six code folders with a folder loop (no file circle) pick layers', () => {
+    const g = cruise({
+      ...plain('lib/c', 2),
+      ...plain('lib/d', 2),
+      ...plain('lib/e', 2),
+      ...plain('app', 2, 'p'),
+      'lib/a/x.ts': ['lib/b/y.ts'],
+      'lib/a/w.ts': [],
+      'lib/b/y.ts': [],
+      'lib/b/z.ts': ['type:lib/a/w.ts', 'lib/a/w.ts'],
+      'lib/b/v.ts': ['type:lib/a/w.ts'],
+    });
+    const r = measure(g, ['--json', 'lib', 'app']);
+    expect(r.code, r.out).toBe(0);
+    const j = r.json();
+    expect(j.codeFolders).toBe(6);
+    expect(j.fileCycles.all.count).toBe(0);
+    expect(j.folderLoops).toEqual([
+      {
+        folders: ['lib/a', 'lib/b'],
+        edges: [
+          { from: 'lib/a', to: 'lib/b', imports: 1, typeOnly: 0 },
+          // z.ts imports w.ts twice (one value, one type): one import, not type-only; v.ts is type-only
+          { from: 'lib/b', to: 'lib/a', imports: 2, typeOnly: 1 },
+        ],
+      },
+    ]);
+    expect(j.pick.pick).toBe('layers');
+    const text = measure(g, ['lib', 'app']).out;
+    expect(text).toContain('lib/b → lib/a: 2 imports, 1 declared type-only');
+    expect(text).toMatch(/^pick: layers — /m);
+  });
+
+  it('a file directly in a source folder belongs to that folder', () => {
+    const g = cruise({ 'lib/top.ts': ['lib/a/x.ts'], 'lib/a/x.ts': ['lib/top.ts'] });
+    const j = measure(g, ['--json', 'lib']).json();
+    expect(j.folderLoops.map((l: { folders: string[] }) => l.folders)).toEqual([['lib', 'lib/a']]);
+  });
+
+  it('counts file circles with and without type-only imports', () => {
+    const g = cruise({
+      'src/a.ts': ['src/b.ts'],
+      'src/b.ts': ['type:src/a.ts'],
+      'src/c.ts': ['src/d.ts'],
+      'src/d.ts': ['src/c.ts', 'type:src/c.ts'],
+    });
+    const j = measure(g, ['--json', 'src']).json();
+    expect(j.fileCycles.all).toEqual({ count: 2, cycles: [['src/a.ts', 'src/b.ts'], ['src/c.ts', 'src/d.ts']] });
+    expect(j.fileCycles.withoutTypeOnly).toEqual({ count: 1, cycles: [['src/c.ts', 'src/d.ts']] });
+  });
+
+  it('a repo with workspace packages picks none', () => {
+    const g = cruise({ ...plain('src', 3), 'src/a.ts': ['src/b.ts'], 'src/b.ts': ['src/a.ts'] });
+    const viaPkg = measure(g, ['--json', 'src'], (d) => writeFileSync(path.join(d, 'package.json'), '{ "workspaces": ["packages/*"] }\n'));
+    expect(viaPkg.json().workspaces).toBe('package.json workspaces');
+    expect(viaPkg.json().pick.pick).toBe('none');
+    expect(viaPkg.json().pick.reason).toContain('monorepo');
+    const viaPnpm = measure(g, ['--json', 'src'], (d) => writeFileSync(path.join(d, 'pnpm-workspace.yaml'), 'packages:\n  - "packages/*"\n'));
+    expect(viaPnpm.json().pick.pick).toBe('none');
+  });
+
+  it('reports Python files and reminds that the Python and process-call rows are by hand', () => {
+    const g = cruise(plain('src', 2));
+    const r = measure(g, ['src'], (d) => {
+      mkdirSync(path.join(d, 'tools'));
+      writeFileSync(path.join(d, 'tools/x.py'), 'import os\n');
+    });
+    expect(r.out).toContain('Python files: 1');
+    expect(r.out).toMatch(/check by hand/);
+  });
+
+  it.each([
+    ['zero modules', cruise({}), ['src']],
+    ['no TS/JS file inside the source folders', cruise({ 'other/a.ts': [] }), ['src']],
+    ['no source folders', cruise(plain('src', 1)), []],
+  ])('%s: exit 2 with a readable message', (_label, g, args) => {
+    const r = measure(g, args);
+    expect(r.code).toBe(2);
+    expect(r.out).toMatch(/^measure: /m);
+  });
+
+  it('a saved cruise that is not JSON: exit 2', () => {
+    const r = measure(null, ['--from', 'nope.json', 'src'], (d) => writeFileSync(path.join(d, 'nope.json'), '{'));
+    expect(r.code).toBe(2);
+    expect(r.out).toContain('measure: ');
+  });
+
+  // One real cruise: local dependency-cruiser through the symlinked install.
+  const real = (setup: (d: string) => void, args: string[]) =>
+    measure(null, args, (d) => {
+      symlinkSync(path.join(ROOT, 'node_modules'), path.join(d, 'node_modules'));
+      setup(d);
+    });
+  it('runs dependency-cruiser itself on a tiny folder, type-only imports kept', () => {
+    const r = real((d) => {
+      mkdirSync(path.join(d, 'src'));
+      writeFileSync(path.join(d, 'tsconfig.json'), '{ "compilerOptions": { "strict": true } }\n');
+      writeFileSync(path.join(d, 'src/a.ts'), "import { b } from './b';\nexport type A = number;\nexport const a = () => b;\n");
+      writeFileSync(path.join(d, 'src/b.ts'), "import type { A } from './a';\nexport const b: A = 1;\n");
+    }, ['--json', 'src']);
+    expect(r.code, r.out).toBe(0);
+    const j = r.json();
+    expect(j.files).toBe(2);
+    expect(j.fileCycles.all.count).toBe(1);
+    expect(j.fileCycles.withoutTypeOnly.count).toBe(0);
+    expect(j.pick.pick).toBe('cycles');
+  }, 60000);
+  it('a dependency-cruiser error (a folder that does not exist): exit 2', () => {
+    const r = real(() => {}, ['no-such-folder']);
+    expect(r.code).toBe(2);
+    expect(r.out).toContain('measure: ');
+  }, 60000);
+});
+
+// The script must run in a repo that has none of this gate: no imports of its siblings.
+describe('measure.mjs is standalone', () => {
+  it('imports only node: modules', () => {
+    const src = readFileSync(SCRIPT, 'utf8');
+    const specs = [...src.matchAll(/^\s*import\s[^'"]*['"]([^'"]+)['"]/gm)].map((m) => m[1]);
+    expect(specs.length).toBeGreaterThan(0);
+    expect(specs.filter((s) => !s!.startsWith('node:'))).toEqual([]);
+    expect(src).not.toMatch(/import\(/);
+  });
+});
+
+// ---- v1.7 review fixes ----
+const loopOf6 = (extra: Record<string, string[]> = {}) => ({
+  ...plain('lib/c', 2),
+  ...plain('lib/d', 2),
+  ...plain('lib/e', 2),
+  ...plain('lib/f', 2),
+  'lib/a/x.ts': ['lib/b/y.ts'],
+  'lib/b/y.ts': [],
+  'lib/b/z.ts': ['lib/a/w.ts'],
+  'lib/a/w.ts': [],
+  ...extra,
+});
+
+describe('measure.mjs review fixes', () => {
+  it('I1: a local import that did not resolve is counted and blocks the pick; a package subpath is not', () => {
+    const g = cruise({ ...plain('src', 3), 'src/a/x.ts': ['unres:@/b/y', 'unres:zod/v4/x'], 'src/b/y.ts': ['unres:../a/x'] });
+    const r = measure(g, ['--json', 'src']);
+    expect(r.code, r.out).toBe(0);
+    const j = r.json();
+    expect(j.unresolved.local.count).toBe(2);
+    expect(j.unresolved.local.examples).toEqual(['src/a/x.ts -> @/b/y', 'src/b/y.ts -> ../a/x']);
+    expect(j.unresolved.packages).toBe(1);
+    expect(j.pick.pick).toBe('undecided');
+    const text = measure(g, ['src']).out;
+    expect(text).toContain('local imports that could not be resolved: 2');
+    expect(text).toMatch(/^pick: undecided — .*--ts-config/m);
+    const pkgOnly = measure(cruise({ ...plain('src', 3), 'src/a.ts': ['unres:zod/v4/x'] }), ['--json', 'src']).json();
+    expect(pkgOnly.unresolved.local.count).toBe(0);
+    expect(pkgOnly.pick.pick).toBe('none');
+  });
+
+  it('I1: --ts-config <file> is passed to dependency-cruiser (alias only in tsconfig.app.json)', () => {
+    const setup = (d: string) => {
+      symlinkSync(path.join(ROOT, 'node_modules'), path.join(d, 'node_modules'));
+      mkdirSync(path.join(d, 'src/a'), { recursive: true });
+      mkdirSync(path.join(d, 'src/b'), { recursive: true });
+      writeFileSync(path.join(d, 'tsconfig.json'), '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }\n');
+      writeFileSync(path.join(d, 'tsconfig.app.json'), '{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } } }\n');
+      writeFileSync(path.join(d, 'src/a/x.ts'), "import { y } from '@/b/y';\nexport const x = () => y;\n");
+      writeFileSync(path.join(d, 'src/b/y.ts'), "import { x } from '@/a/x';\nexport const y = () => x;\n");
+    };
+    const plainRun = measure(null, ['--json', 'src'], setup);
+    expect(plainRun.code, plainRun.out).toBe(0);
+    expect(plainRun.json().pick.pick).toBe('undecided');
+    const withApp = measure(null, ['--json', '--ts-config', 'tsconfig.app.json', 'src'], setup);
+    expect(withApp.code, withApp.out).toBe(0);
+    expect(withApp.json().unresolved.local.count).toBe(0);
+    expect(withApp.json().fileCycles.all.count).toBe(1);
+    expect(withApp.json().pick.pick).toBe('cycles');
+  }, 60000);
+
+  it('I3: test files are left out by default and counted', () => {
+    const g = cruise(loopOf6({ 'lib/b/z.ts': [], 'lib/b/z.test.ts': ['lib/a/w.ts'], 'lib/a/__tests__/t.ts': [], 'lib/a/__mocks__/m.ts': [] }));
+    const j = measure(g, ['--json', 'lib']).json();
+    expect(j.testFilesLeftOut).toBe(3);
+    expect(j.folderLoops).toEqual([]);
+    const text = measure(g, ['lib']).out;
+    expect(text).toContain('test files left out: 3');
+  });
+
+  it('I3: the folder-loop section says it is a pre-table estimate, and the printed edge list is capped', () => {
+    const many: Record<string, string[]> = {};
+    for (let i = 0; i < 20; i++) {
+      many[`lib/m${i}/x.ts`] = [`lib/m${(i + 1) % 20}/x.ts`];
+    }
+    const g = cruise(many);
+    const text = measure(g, ['lib']).out;
+    expect(text).toContain('pre-table estimate');
+    expect(text).toMatch(/\.\.\. and 8 more edges \(full list in --json\)/);
+    expect(measure(g, ['--json', 'lib']).json().folderLoops[0].edges).toHaveLength(20);
+  });
+
+  it('I4: few top-level folders with many nested ones and a loop is not layers', () => {
+    const g = cruise({
+      'src/hooks/useX.ts': ['src/components/Button/index.tsx'],
+      'src/components/Button/index.tsx': ['src/hooks/useX.ts'],
+      'src/components/Card/index.tsx': ['src/hooks/useX.ts'],
+      'src/components/Footer/index.tsx': ['src/hooks/useX.ts'],
+      'src/components/Modal/index.tsx': ['src/hooks/useX.ts'],
+      'src/components/Nav/index.tsx': ['src/hooks/useX.ts'],
+    });
+    const j = measure(g, ['--json', 'src']).json();
+    expect(j.codeFolders).toBe(6);
+    expect(j.topFolders).toBe(2);
+    expect(j.pick.pick).toBe('cycles');
+    expect(j.pick.reason).toContain('(folder loop noted above)');
+  });
+
+  it('M2: a source folder whose code all sits in one child folder is grouped one level down', () => {
+    const g = cruise(Object.fromEntries(Object.entries(loopOf6()).map(([k, v]) => [k.replace(/^lib\//, 'src/app/'), v.map((t) => t.replace(/^lib\//, 'src/app/'))])));
+    const j = measure(g, ['--json', 'src']).json();
+    expect(j.grouping).toEqual([{ folder: 'src', groupedBy: 'src/app' }]);
+    expect(j.folderLoops[0].folders).toEqual(['src/app/a', 'src/app/b']);
+    expect(j.pick.pick).toBe('layers');
+    expect(measure(g, ['src']).out).toContain('src grouped by the folders under src/app');
+  });
+
+  it('M3: when no row fits, the pick is "undecided"', () => {
+    const g = cruise({ ...plain('lib/a', 12), ...plain('lib/b', 12), ...plain('lib/c', 12), ...plain('lib/d', 12), ...plain('lib/e', 12) });
+    const j = measure(g, ['--json', 'lib']).json();
+    expect(j.pick.pick).toBe('undecided');
+    expect(j.pick.reason).toContain('no row fits');
+  });
+
+  it('M1: absolute folders or folders outside the repo root: exit 2', () => {
+    for (const f of ['../src', '/abs/src']) {
+      const r = measure(cruise(plain('src', 1)), [f]);
+      expect(r.code).toBe(2);
+      expect(r.out).toContain('relative to the repo root');
+    }
+  });
+
+  it('M8: an empty "workspaces" list is not a monorepo', () => {
+    const j = measure(cruise(plain('src', 3)), ['--json', 'src'], (d) => writeFileSync(path.join(d, 'package.json'), '{ "workspaces": [] }\n')).json();
+    expect(j.workspaces).toBeNull();
+  });
+
+  it('M9: -h prints usage; a missing --from file exits 2 without a stack trace', () => {
+    const h = measure(null, ['-h']);
+    expect(h.code).toBe(0);
+    expect(h.out).toContain('Usage: node measure.mjs');
+    const r = measure(null, ['--from', 'nofile.json', 'src']);
+    expect(r.code).toBe(2);
+    expect(r.out).toContain('measure: cannot read nofile.json');
+    expect(r.out).not.toMatch(/\n\s+at /);
+  });
+
+  it('M10: .vue and .svelte files are counted as skipped', () => {
+    const j = measure(cruise({ ...plain('src', 2), 'src/App.vue': [], 'src/x.svelte': [] }), ['--json', 'src']).json();
+    expect(j.skippedComponentFiles).toBe(2);
+    expect(measure(cruise({ ...plain('src', 2), 'src/App.vue': [] }), ['src']).out).toContain('.vue/.svelte files not measured: 1');
+  });
+});

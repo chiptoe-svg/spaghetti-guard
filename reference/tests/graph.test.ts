@@ -51,13 +51,13 @@ describe('mermaidGraph (v1.4 --graph)', () => {
     const { lines, edges } = parse(mermaidGraph(files, opts, TABLE));
     const ids = nodeIds(lines);
     expect(edges).toHaveLength(4);
-    expect(edges[indexOf(edges, ids, 'app', 'lib/mid')]).toBe(`${ids.get('app')} -->|"3"| ${ids.get('lib/mid')}`);
+    expect(edges[indexOf(edges, ids, 'app', 'lib/mid')]).toBe(`${ids.get('app')} -->|"3 (0 type)"| ${ids.get('lib/mid')}`);
   });
   it('a baselined edge is red and labeled baselined; a normal edge is not styled', () => {
     const { lines, edges, styles } = parse(mermaidGraph(files, opts, TABLE));
     const ids = nodeIds(lines);
     const b = indexOf(edges, ids, 'lib/low', 'lib/mid');
-    expect(edges[b]).toContain('"upward: 1 (1 baselined)"');
+    expect(edges[b]).toContain('"upward: 1 (0 type, 1 baselined)"');
     expect(styles.get(b)).toMatch(/stroke:red/);
     const n = indexOf(edges, ids, 'app', 'lib/mid');
     expect(edges[n]).not.toContain('baselined');
@@ -159,10 +159,10 @@ describe('--graph upward edges (I2, I3)', () => {
     expect([readFileSync(path.join(dir, KNOWN)), readFileSync(path.join(dir, CYCLES))]).toEqual(before);
     const g = graphOf(dir);
     const old = g.edge('lib/db', 'lib/privacy');
-    expect(old.line).toContain('"upward: 1 (1 baselined)"');
+    expect(old.line).toContain('"upward: 1 (0 type, 1 baselined)"');
     expect(old.style).toMatch(/stroke:red/);
     const fresh = g.edge('lib/utils', 'lib/db');
-    expect(fresh.line).toContain('"upward: 1 (0 baselined)"');
+    expect(fresh.line).toContain('"upward: 1 (0 type, 0 baselined)"');
     expect(fresh.style).toMatch(/stroke:red/);
   });
   it('only no-upward baseline entries count as baselined', () => {
@@ -171,7 +171,21 @@ describe('--graph upward edges (I2, I3)', () => {
     known[0].rule.name = 'not-to-test';
     writeFileSync(path.join(dir, KNOWN), JSON.stringify(known));
     expect(runIn(dir, '--graph').code).toBe(0);
-    expect(graphOf(dir).edge('lib/db', 'lib/privacy').line).toContain('"upward: 1 (0 baselined)"');
+    expect(graphOf(dir).edge('lib/db', 'lib/privacy').line).toContain('"upward: 1 (0 type, 0 baselined)"');
+  });
+});
+
+describe('mermaidGraph type-only counts (v1.7)', () => {
+  it('labels every edge with its imports and how many are declared type-only', () => {
+    const T = { layers: [['lib/low'], ['lib/mid']] };
+    const f = new Map([
+      [k('lib/mid', 'lib/low'), { count: 4, typeOnly: 3, example: ['lib/mid/m.ts', 'lib/low/a.ts'] }],
+      [k('lib/low', 'lib/mid'), { count: 1, typeOnly: 1, example: ['lib/low/a.ts', 'lib/mid/m.ts'] }],
+    ]);
+    const { lines, edges } = parse(mermaidGraph(f, {}, T));
+    const ids = nodeIds(lines);
+    expect(edges[indexOf(edges, ids, 'lib/mid', 'lib/low')]).toContain('"4 (3 type)"');
+    expect(edges[indexOf(edges, ids, 'lib/low', 'lib/mid')]).toContain('"upward: 1 (1 type, 0 baselined)"');
   });
 });
 
@@ -187,7 +201,7 @@ describe('mermaidGraph upward and loop styling (I2, M7)', () => {
   const ids = nodeIds(lines);
   const at = (a: string, b: string) => indexOf(edges, ids, a, b);
   it('an upward edge with no baseline entry is red', () => {
-    expect(edges[at('lib/util', 'app')]).toContain('"upward: 2 (0 baselined)"');
+    expect(edges[at('lib/util', 'app')]).toContain('"upward: 2 (0 type, 0 baselined)"');
     expect(styles.get(at('lib/util', 'app'))).toMatch(/stroke:red/);
   });
   it('an upward edge inside a loop is red and dashed; a downward loop edge is dashed orange', () => {
@@ -240,6 +254,7 @@ describe('--graph refuses to overwrite what it did not write (I1)', () => {
     ['the loop baseline', CYCLES],
     ['a missing file under scripts/arch/', 'scripts/arch/new.md'],
     ['a missing file under .githooks/', '.githooks/x.md'],
+    ['a missing file under .husky/', '.husky/x.md'],
   ])('refuses %s even when missing', (_label, target) => {
     const dir = graphFixture();
     rmSync(path.join(dir, CYCLES), { force: true });

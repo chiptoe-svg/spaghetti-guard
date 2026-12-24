@@ -19,7 +19,7 @@ const TABLE = {
   ],
   // Path splits: the module keeps its direct files and the `keep` folders; every other
   // folder directly under it is its own module, `<module>/<folder>`.
-  splits: [{ module: 'lib/ai', keep: ['prompts'] }],
+  splits: [{ module: 'lib/ai', keep: ['prompts'] }, { module: 'lib/capture', keep: ['__tests__'] }],
   // Layers, lowest first; the position is the layer number. Every module is listed once.
   layers: [
     /* 0 Foundation */ ['lib/domain', 'lib/utils', 'lib/slug', 'lib/http', 'lib/ip-hash', 'lib/client', 'lib/faculty'],
@@ -34,6 +34,7 @@ const TABLE = {
       'lib/objective-guide', 'lib/program', 'lib/okf', 'lib/sandbox',
       'lib/ai/agent', 'lib/ai/analyze', 'lib/ai/capture', 'lib/ai/catalog', 'lib/ai/course-profile',
       'lib/ai/position-capture', 'lib/ai/skills', 'lib/ai/stress-test', 'lib/ai/synthesis', 'lib/ai/wiki',
+      'lib/capture/staged',
     ],
     /* 4 Interface */ ['app', 'components', 'middleware', 'instrumentation'],
   ],

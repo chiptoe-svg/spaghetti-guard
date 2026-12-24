@@ -2,7 +2,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// These tests start git and node processes; under a parallel run they can pass vitest's 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
 import { addedEntries, checkBaselineGrowth, sortEntries } from '../../scripts/arch/check-deps.mjs';
 
 describe('addedEntries', () => {
@@ -260,13 +263,14 @@ describe('--staged checks the index, not the working copy', () => {
 });
 
 describe('missing dependency-cruiser', () => {
-  it('says to run pnpm install', () => {
+  it('says to install the dependencies, naming no single package manager', () => {
     const { dir } = fixture();
     writeBaselines(dir);
     const r = runEnv(dir, { ARCH_DEPCRUISE_BIN: path.join(dir, 'no-such-bin') });
     expect(r.code).toBe(1);
     expect(r.out).toContain('dependency-cruiser not installed');
-    expect(r.out).toContain('pnpm install');
+    expect(r.out).toContain('install the dependencies (pnpm install / npm install)');
+    expect(r.out).not.toContain('run `pnpm install`');
   });
 });
 
@@ -300,7 +304,7 @@ describe('module loop shortest chain (v1.4)', () => {
     expect(r.out).toContain('lib/high → lib/mid: lib/high/a.ts imports lib/mid/m.ts');
     expect(r.out).toContain('lib/mid → lib/low: lib/mid/m.ts imports lib/low/b.ts');
     // The three new loop edges are one loop: its chain is printed once.
-    expect(r.out.split('\n').filter((l) => l.includes('loop: '))).toHaveLength(1);
+    expect(r.out.split('\n').filter((l) => l.trimStart().startsWith('loop: '))).toHaveLength(1);
   });
 });
 
@@ -327,6 +331,57 @@ describe('loop messages tell new edges from baselined ones (M4)', () => {
     expect(r.out).toContain('lib/c → lib/a: lib/c/x.ts imports lib/a/x.ts  (new)');
     expect(r.out).toContain('lib/a → lib/b: lib/a/x.ts imports lib/b/x.ts  (in the cycles baseline, now part of a larger loop)');
     expect(r.out).toContain('module-loop lib/c -> lib/a  (same loop as above)');
+  });
+});
+
+describe('module-loop hops count imports and declared type-only ones (v1.7)', () => {
+  it('counts come from every file import on the edge, and a type-only loop still blocks', () => {
+    const { dir } = fixture();
+    expect(run(dir, '--update', '--init').code).toBe(0);
+    // lib/high -> lib/low: two file imports, one of them declared type-only
+    writeFileSync(path.join(dir, 'lib/high/a.ts'), "import { b } from '../low/b';\nexport const a = b;\n");
+    writeFileSync(path.join(dir, 'lib/high/t.ts'), "import type { B } from '../low/b';\nexport type T = B;\n");
+    // lib/low -> lib/high: one import, type-only
+    writeFileSync(path.join(dir, 'lib/low/b.ts'), "import type { T } from '../high/t';\nexport type B = number;\nexport const b = 1;\nexport type U = T;\n");
+    writeFileSync(path.join(dir, '.dependency-cruiser.cjs'), "module.exports = { forbidden: [], options: { tsPreCompilationDeps: true } };\n");
+    const r = run(dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('module-loop lib/high -> lib/low');
+    expect(r.out).toMatch(/lib\/high → lib\/low: lib\/high\/a\.ts imports lib\/low\/b\.ts {2}\(new\); 2 imports, 1 declared type-only/);
+    expect(r.out).toMatch(/lib\/low → lib\/high: lib\/low\/b\.ts imports lib\/high\/t\.ts {2}\(new\); 1 import, 1 declared type-only/);
+  });
+});
+
+describe('a file-level circle under a module loop is named (v1.7)', () => {
+  const loopRepo = (lowImports: string, extra: Record<string, string> = {}) => {
+    const { dir } = fixture();
+    for (const [f, body] of Object.entries(extra)) writeFileSync(path.join(dir, f), body);
+    expect(run(dir, '--update', '--init').code).toBe(0);
+    writeFileSync(path.join(dir, 'lib/high/a.ts'), "import { b } from '../low/b';\nexport const a = () => b;\n");
+    writeFileSync(path.join(dir, 'lib/high/d.ts'), 'export const d = 1;\n');
+    writeFileSync(path.join(dir, 'lib/low/c.ts'), "import { d } from '../high/d';\nexport const c = d;\n");
+    writeFileSync(path.join(dir, 'lib/low/b.ts'), `${lowImports}export const b = 1;\n`);
+    writeFileSync(path.join(dir, '.dependency-cruiser.cjs'), 'module.exports = { forbidden: [] };\n');
+    return run(dir);
+  };
+  it('with a file circle under the loop: one line naming it', () => {
+    const r = loopRepo("import { a } from '../high/a';\nexport const z = () => a;\n");
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('  a file-level circle sits under this loop: lib/high/a.ts → lib/low/b.ts → lib/high/a.ts');
+    expect(r.out.split('\n').filter((l) => l.includes('file-level circle'))).toHaveLength(1);
+  });
+  it('a circle inside one module of the loop is not named (review I2)', () => {
+    const r = loopRepo("import { q } from './q';\nexport const p = q;\n", { 'lib/low/q.ts': "import { b } from './b';\nexport const q = b;\n" });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('module-loop');
+    expect(r.out).not.toContain('file-level');
+  });
+  it('without one: no such line, and no "comes from grouping" line either', () => {
+    const r = loopRepo('');
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('module-loop');
+    expect(r.out).not.toContain('file-level');
+    expect(r.out).not.toContain('grouping');
   });
 });
 
@@ -444,7 +499,7 @@ describe('baseline entries survive honest edits', () => {
     git('mv', 'lib/low/b.ts', 'lib/low/renamed.ts');
     const blocked = run(dir, '--staged');
     expect(blocked.code).toBe(1);
-    expect(blocked.out).toContain('file renamed: run pnpm lint:deps --update and stage both baselines');
+    expect(blocked.out).toContain('file renamed: run node scripts/arch/check-deps.mjs --update and stage both baselines');
     const u = run(dir, '--update');
     expect(u.out).not.toContain('would grow');
     expect(u.code).toBe(0);
@@ -461,7 +516,7 @@ describe('baseline entries survive honest edits', () => {
     // Commit the rename the way the gate allows: run --update only if it asks for it.
     const first = run(dir, '--staged');
     if (first.code !== 0) {
-      expect(first.out).toContain('run pnpm lint:deps --update');
+      expect(first.out).toContain('run node scripts/arch/check-deps.mjs --update');
       expect(run(dir, '--update').code).toBe(0);
       git('add', '-A');
       expect(run(dir, '--staged').code).toBe(0);

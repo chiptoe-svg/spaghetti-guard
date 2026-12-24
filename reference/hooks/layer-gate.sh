@@ -5,10 +5,11 @@
 # rescue a commit. The checker decides whether anything staged can change the import graph
 # (the roots in scripts/arch/layers.cjs, package.json, tsconfig*.json, pnpm-workspace.yaml,
 # symlinks, the gate's own files).
+# Safe under `sh -e` (husky): a grep that matches nothing must not end the hook.
 # Not stopped: --no-verify, core.hooksPath overrides, an unstaged edit to these hook files;
 # the pre-push hook re-checks the tip of each pushed branch in full.
 unset ARCH_ROOT ARCH_TARGETS ARCH_CONFIG ARCH_DEPCRUISE_BIN VITEST
-layer_machinery=$(echo "$staged_all" | grep -E '^(scripts/arch/|\.dependency-cruiser\.cjs$|\.githooks/)')
+layer_machinery=$(echo "$staged_all" | grep -E '^(scripts/arch/|\.dependency-cruiser\.cjs$|\.githooks/|\.husky/)' || true)
 if git diff --cached -U0 -- package.json | grep -qE '^[-+].*"lint:deps"'; then
   layer_machinery="$layer_machinery package.json (lint:deps)"
 fi
@@ -27,8 +28,9 @@ trap 'rm -rf "$layer_dir"; exit 130' INT TERM HUP
 layer_dir=$(mktemp -d "${TMPDIR:-/tmp}/layer-gate-XXXXXX") || layer_block 'Layer check could not run: mktemp failed'
 git checkout-index --prefix="$layer_dir/" -- scripts/arch/check-deps.mjs scripts/arch/module-graph.mjs scripts/arch/layers.cjs ||
   layer_block 'Layer check could not run: scripts/arch is not in the index'
-layer_out=$(node "$layer_dir/scripts/arch/check-deps.mjs" --staged 2>&1)
-layer_rc=$?
+# `|| layer_rc=$?` keeps a failing check from aborting a hook run under `sh -e` before it prints.
+layer_rc=0
+layer_out=$(node "$layer_dir/scripts/arch/check-deps.mjs" --staged 2>&1) || layer_rc=$?
 rm -rf "$layer_dir"
 layer_dir=""
 trap - EXIT INT TERM HUP

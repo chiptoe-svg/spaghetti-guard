@@ -4,7 +4,10 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writ
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// These tests start git and node processes; under a parallel run they can pass vitest's 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
 
 const ROOT = path.resolve(__dirname, '../..');
 const VIOLATION = "import { m } from '@/lib/capture/m';\nexport const x = m;\n";
@@ -93,6 +96,48 @@ describe('pre-commit layer block', () => {
     expect(r.out).toContain('package.json (lint:deps)');
     expect(r.out).toContain('the owner must approve this');
     expect(r.code).toBe(0);
+  });
+});
+
+describe('a .husky/ hook folder counts as gate machinery (v1.7)', () => {
+  it('a staged .husky/pre-commit change prints the machinery notice', () => {
+    const { dir, git } = gatedRepo();
+    mkdirSync(path.join(dir, '.husky'));
+    writeFileSync(path.join(dir, '.husky/pre-commit'), '#!/bin/sh\nnode scripts/arch/check-deps.mjs --staged\n');
+    git('add', '.husky/pre-commit');
+    const r = git('commit', '-q', '-m', 'husky');
+    expect(r.out).toContain('layer-gate machinery changed in this commit: .husky/pre-commit');
+    expect(r.code, r.out).toBe(0);
+  });
+  it('a .husky/pre-commit-only commit runs the check', () => {
+    const { dir, git } = gatedRepo();
+    writeFileSync(path.join(dir, 'lib/db/x.ts'), VIOLATION);
+    git('add', 'lib/db/x.ts');
+    git('commit', '-q', '--no-verify', '-m', 'sneaked in');
+    mkdirSync(path.join(dir, '.husky'));
+    writeFileSync(path.join(dir, '.husky/pre-commit'), '#!/bin/sh\n');
+    git('add', '.husky/pre-commit');
+    const r = git('commit', '-q', '-m', 'husky');
+    expect(r.out).toContain('no-upward-L1 lib/db/x.ts');
+    expect(r.code).not.toBe(0);
+  });
+});
+
+describe('the hooks under sh -e (review I5)', () => {
+  it('an ordinary commit passes: a grep that matches nothing does not abort the hook', () => {
+    const { dir, git } = gatedRepo();
+    writeFileSync(path.join(dir, 'lib/domain/d.ts'), 'export const d = 5;\n');
+    git('add', 'lib/domain/d.ts');
+    const r = sh(dir, 'sh', ['-e', '.githooks/pre-commit']);
+    expect(r.code, r.out).toBe(0);
+  });
+  it('a violation is still refused, with its message', () => {
+    const { dir, git } = gatedRepo();
+    writeFileSync(path.join(dir, 'lib/db/x.ts'), VIOLATION);
+    git('add', 'lib/db/x.ts');
+    const r = sh(dir, 'sh', ['-e', '.githooks/pre-commit']);
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain('no-upward-L1 lib/db/x.ts');
   });
 });
 

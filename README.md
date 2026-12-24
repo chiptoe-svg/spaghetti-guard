@@ -100,7 +100,7 @@ Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruis
 
 - `SKILL.md`: what the guard stops and doesn't, setup steps, and what to do when a commit is blocked.
 - `cleanup.md`: how to remove the existing exceptions safely, cheapest first.
-- `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push), a layer graph generator (`pnpm lint:deps --graph`) and 124 tests.
+- `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push), a layer graph generator (`pnpm lint:deps --graph`), the table-free measure script for Step 0 (`measure.mjs`) and 164 tests.
 
 The full guard supports single-package TypeScript or JavaScript repos; in a monorepo with workspace packages the hook refuses to run rather than guess. Python repos get import-linter, flat repos the circular-import rule, and tiny repos nothing (see "First: is it worth it here?").
 

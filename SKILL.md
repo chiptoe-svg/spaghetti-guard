@@ -44,14 +44,18 @@ An edit to the layer table or to the gate's own files is allowed, with a loud no
 
 Before installing anything, measure the repo and pick one of the outcomes below. Show the owner the numbers and the pick, with the reason, before you install.
 
-**Measure** (interim command; it needs nothing installed in the repo):
+**Measure** with the skill's own script, from the repo root (it needs nothing installed in the repo: it uses a local dependency-cruiser if there is one, otherwise fetches the pinned version through npx):
 
 ```sh
-npx -y -p dependency-cruiser@18.9.1 -p typescript@5 depcruise <source folders> \
-  --no-config --ts-pre-compilation-deps --ts-config tsconfig.json --output-type json > /tmp/graph.json
+node ~/.claude/skills/spaghetti-guard/reference/measure.mjs <source folders>        # e.g. src, or app lib components
 ```
 
-Replace `<source folders>` with the repo's code folders (`src`, or `app lib components`). For plain JavaScript with no `tsconfig.json`, drop `--ts-config tsconfig.json`. If the result lists zero modules, it did not run (no TypeScript config, wrong folders): fix that before reading anything into it. `--ts-pre-compilation-deps` keeps type-only imports, which the gate counts. From the JSON, report: the number of files; how many folders hold code and the share of files sitting directly in one folder; file-level circular imports, with and without the type-only ones; and loops between top-level folders. For Python, run import-linter (below) or read the imports with a short AST pass.
+Options: `--ts-config <file>` for the tsconfig that holds path aliases (needed when the aliases are not in `tsconfig.json`, as in a stock Vite layout); `--with-tests` to count test files (left out by default, like the gate); `--json` for machine-readable output. It reports files and top-level folders, file-level circles with and without type-only imports, loops between top-level folders (with each edge's import and type-only counts), unresolved local imports, and **a pick from the table below with the row's reason**. Exit 2 means it could not measure (no folders, zero modules, not a TS/JS tree); read the message.
+
+Read its output with three cautions:
+- **`pick: undecided`** means do not install anything yet: either local imports did not resolve (pass `--ts-config` or fix the paths and measure again), or no row fits and the owner must name the upward imports worth stopping.
+- **Its folder loops are a pre-table estimate.** It groups by the first folder under each source folder; a gate with a layer table that splits folders (`lib/ai/agent` apart from `lib/ai`) will find fewer or different loops. Use it to choose a pick and to see where the tangle is, not as the gate's count.
+- It cannot judge the process-boundary rows, Python, or whether one named boundary is the real need; it says so in its last line. For Python, run import-linter (below) or read the imports with a short AST pass.
 
 **Pick:** go down the table and **take the first row that fits**. The thresholds are judgment, not measured; when the owner is not available, make the pick, write down why, and install nothing heavier than **cycles** (or **Python: import-linter**) until they confirm.
 
@@ -142,7 +146,7 @@ A proven implementation is in `reference/` (dependency-cruiser 18.9.1 underneath
 How it behaves:
 - **Judges the index, not the working tree.** The pre-commit hook copies the checker out of the index and cruises a snapshot of the whole index. Unstaged edits by other sessions cannot rescue a commit. An unstaged baseline change still blocks one, so commit or discard it.
 - **Shrink-only baselines** (`.dependency-cruiser-known-violations.json` for rule violations, `.module-cycles-baseline.json` for loop edges). Entries are identified by rule, importing file and imported file, and compared one for one. A rename carries its entries only in the commit that makes it, and only once `--update` rewrites them. `--update` refuses to add entries, and creating a missing baseline needs `--init`. `--base <ref>` compares against the merge base; the pre-push hook runs it.
-- **Fails closed** with a readable reason: bad config, zero modules cruised, missing binary ("run `pnpm install`"), a checker that exits without reporting.
+- **Fails closed** with a readable reason: bad config, zero modules cruised, missing binary ("install the dependencies"), a checker that exits without reporting.
 - **Two checks:**
   - dependency-cruiser rules: `no-upward-L<n>`, `not-outside-roots`, `not-to-test`, `not-unresolvable`, `unmapped-module`;
   - a module-level loop check (Tarjan SCC; `.module-cycles-baseline.json` holds the edges inside today's loops).
@@ -187,7 +191,7 @@ How it behaves:
    - Insert the lines from `reference/hooks/pre-commit-snippet.sh` into the pre-commit hook, **before** any step that can `exit 0` early. They expect `staged_all=$(git diff --cached --name-only --diff-filter=ACMRD)` above them, so that deletions trigger the check.
    - If a hook already exists, add these blocks to it rather than replacing it. If there is no pre-commit hook, create one: `#!/bin/sh`, then the `staged_all=` line, then the snippet.
    - Make `pre-commit`, `pre-merge-commit` and `pre-push` executable (`chmod +x`). `layer-gate.sh` is sourced and does not need it.
-   - Four places assume the hook folder is `.githooks/`: `GATE_PATHS` and `GRAPH_FORBIDDEN` in `check-deps.mjs`, the `layer_machinery` pattern in `layer-gate.sh`, and `tests/arch/hooks.test.ts`. Use that folder if you can; otherwise change all four, or the "machinery changed" notice misses your hook files.
+   - Four places name the hook folder: `GATE_PATHS` and `GRAPH_FORBIDDEN` in `check-deps.mjs`, the `layer_machinery` pattern in `layer-gate.sh`, and `tests/arch/hooks.test.ts`. They match `.githooks/` and `.husky/`; for any other folder, change all four, or the "machinery changed" notice misses your hook files. The hooks are safe under `sh -e` (husky's runner).
    - With husky or lefthook, call the same scripts from their config.
    - The three hooks do these jobs:
      - pre-commit checks the index.
@@ -232,10 +236,10 @@ The message names the rule and the import.
 | `unmapped-module` | A new top-level folder or file. Adding it to the table is the owner's decision; propose a layer and ask. |
 | `module-loop` | Your new import closes a loop, or adds an edge inside an existing one (even if your change shrinks it elsewhere). The message prints the shortest chain that closes the loop, with one example import per hop, each marked new or already baselined. Extract the shared piece down a layer, or ask. |
 | `baseline missing` / `baseline grown` | Never regenerate a baseline to absorb a violation. If an unstaged baseline edit from someone else blocks you, leave it to its owner and ask. |
-| `could not run` | Usually `pnpm install` is missing in this worktree. Fix the environment; never bypass. |
+| `could not run` | Usually the dependencies are not installed in this worktree (`pnpm install` / `npm install`). Fix the environment; never bypass. |
 | `layer-gate machinery changed` (notice) | Not a block. Tell the owner, who must approve the commit. |
 
-**Renaming or deleting a file that has a baseline entry:** expect the first commit attempt to be blocked. The hook prints "file renamed: run pnpm lint:deps --update and stage both baselines", and may also print "baseline grown" for the same entry. Run `pnpm lint:deps --update`, `git add` both baseline files and the updated importers, and commit again; `--update` rewrites the paths. Git decides what counts as a rename (about 50% similarity), so rename first and make heavy edits in a later commit. Never add an entry to a baseline, regenerate one to absorb a new violation, delete one, or use `--no-verify`. If no fix fits, stop and ask the owner: the layer table may be wrong, and that is their decision.
+**Renaming or deleting a file that has a baseline entry:** expect the first commit attempt to be blocked. The hook prints "file renamed: run node scripts/arch/check-deps.mjs --update and stage both baselines", and may also print "baseline grown" for the same entry. Run `pnpm lint:deps --update`, `git add` both baseline files and the updated importers, and commit again; `--update` rewrites the paths. Git decides what counts as a rename (about 50% similarity), so rename first and make heavy edits in a later commit. Never add an entry to a baseline, regenerate one to absorb a new violation, delete one, or use `--no-verify`. If no fix fits, stop and ask the owner: the layer table may be wrong, and that is their decision.
 
 ## Common mistakes
 

@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import layers from './layers.cjs';
-import { adjacency, cycleEdges, moduleEdgeFiles, moduleEdges, shortestPath } from './module-graph.mjs';
+import { adjacency, cycleEdges, fileCycleWithin, moduleEdgeFiles, moduleEdges, shortestPath } from './module-graph.mjs';
 
 // ARCH_ROOT / ARCH_TARGETS / ARCH_CONFIG / ARCH_DEPCRUISE_BIN aim the gate at a test fixture.
 // They are honored only under vitest, so they cannot switch the real gate off.
@@ -47,7 +47,7 @@ const RULE_HINTS = {
   'not-unresolvable': 'the checker cannot resolve this import; fix the path or install the package',
   'unmapped-module': 'add the module to the layer table in scripts/arch/layers.cjs (the owner must approve)',
 };
-const UPDATE_HINT = 'run pnpm lint:deps --update and stage both baselines';
+const UPDATE_HINT = 'run node scripts/arch/check-deps.mjs --update and stage both baselines';
 
 // Temp dirs to remove on exit, also when the process is interrupted (SIGINT/SIGTERM/SIGHUP).
 // With a handler installed, node finishes the synchronous check (whose finally blocks remove
@@ -206,7 +206,7 @@ export function checkBaselineGrowth(repoDir, files) {
 
 function depcruise(args) {
   if (!existsSync(DEPCRUISE)) {
-    throw new Error('dependency-cruiser not installed — run `pnpm install`');
+    throw new Error('dependency-cruiser not installed — install the dependencies (pnpm install / npm install)');
   }
   const scan = targets();
   if (scan.length === 0) throw new Error('none of the scanned roots exists (scripts/arch/layers.cjs TABLE.roots)');
@@ -215,7 +215,7 @@ function depcruise(args) {
     encoding: 'utf8',
     maxBuffer: 1 << 29,
   });
-  if (r.error?.code === 'ENOENT') throw new Error('dependency-cruiser not installed — run `pnpm install`');
+  if (r.error?.code === 'ENOENT') throw new Error('dependency-cruiser not installed — install the dependencies (pnpm install / npm install)');
   if (r.error || r.signal || r.status === null || r.stdout.trim() === '') {
     throw new Error(`dependency-cruiser failed (exit ${r.status}): ${r.error ?? (r.stderr.trim() || 'no output')}`);
   }
@@ -320,7 +320,7 @@ function snapshotIndex() {
 }
 
 // Staged paths outside the roots that can still change how imports resolve, or the gate itself.
-const GATE_PATHS = /^(scripts\/arch\/|\.dependency-cruiser|\.module-cycles-baseline|\.githooks\/|pnpm-workspace\.yaml$)|(^|\/)package\.json$|(^|\/)tsconfig[^/]*\.json$/;
+const GATE_PATHS = /^(scripts\/arch\/|\.dependency-cruiser|\.module-cycles-baseline|\.githooks\/|\.husky\/|pnpm-workspace\.yaml$)|(^|\/)package\.json$|(^|\/)tsconfig[^/]*\.json$/;
 
 /** --staged: is anything staged that can change the import graph or the gate? */
 function stagedIsRelevant() {
@@ -437,10 +437,17 @@ function checkGraph(fail, hasFailed, renamesTo) {
       for (let i = 0; i + 1 < chain.length; i++) {
         const k = key(chain[i], chain[i + 1]);
         explained.add(k);
-        const ex = files.get(k)?.example;
+        const edge = files.get(k);
         const tag = isNew.has(k) ? 'new' : 'in the cycles baseline, now part of a larger loop';
-        if (ex) fail(`    ${chain[i]} → ${chain[i + 1]}: ${ex[0]} imports ${ex[1]}  (${tag})`);
+        // Counts cover every file import on the module edge, not just the example.
+        const n = edge?.count ?? 0;
+        const counts = `${n} import${n === 1 ? '' : 's'}, ${edge?.typeOnly ?? 0} declared type-only`;
+        if (edge) fail(`    ${chain[i]} → ${chain[i + 1]}: ${edge.example[0]} imports ${edge.example[1]}  (${tag}); ${counts}`);
       }
+      // Only the positive case is said: most module loops have no file circle under them, so
+      // its absence says nothing about whether the loop is just how modules are grouped.
+      const circle = fileCycleWithin(json, chain);
+      if (circle) fail(`  a file-level circle sits under this loop: ${circle.join(' → ')}`);
     }
   }
   if (loops.length > shown.length) fail(`... and ${loops.length - shown.length} more module-loop edges`);
@@ -486,7 +493,7 @@ function checkBase(ref, head = 'HEAD') {
 
 const GRAPH_DEFAULT = 'arch-graph.md';
 // Paths --graph never writes, even when missing: the gate's code, hooks and baselines.
-const GRAPH_FORBIDDEN = /^(scripts\/arch\/|\.githooks\/)/;
+const GRAPH_FORBIDDEN = /^(scripts\/arch\/|\.githooks\/|\.husky\/)/;
 
 /** Real path of `p`, or of its nearest existing parent joined with the rest when it is missing. */
 function realish(p) {

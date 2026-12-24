@@ -1,0 +1,467 @@
+// Step 0 of the spaghetti-guard skill ("measure, then pick") with no layer table and nothing
+// installed in the repo. Run from a repo root:
+//   node measure.mjs [--json] [--with-tests] [--ts-config <file>] [--from <graph.json>] <source folders...>
+// It cruises the folders with dependency-cruiser (the repo's own node_modules/.bin/depcruise,
+// else a pinned one through npx) or reads a saved `--output-type json` cruise (--from), then
+// reports the numbers SKILL.md asks for and the pick from its table (first row that fits).
+// Standalone on purpose: plain Node ESM, node: imports only, so it can be copied into any repo.
+// Exit 0 with a report, 2 when it could not measure (no folders, a depcruise error, zero modules).
+import { spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+
+const CODE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const COMPONENT = /\.(?:vue|svelte)$/;
+// Test files, left out by default: the gate does not check them either.
+const TEST = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:^|\/)(?:__tests__|__mocks__)\//;
+const FEW_FILES = 50; // "under about 50 files"
+const FEW_FOLDERS = 5; // "under about 5 folders that hold code" / "5 or more code folders"
+const EDGES_SHOWN = 12; // per folder loop in the text report; --json has all
+const SKIP_DIRS = new Set(['node_modules', 'venv', '__pycache__', 'dist', 'build']);
+// A valid npm package name (validate-npm-package-name), for telling a package subpath from an alias.
+const NPM_NAME = /^(?:@[a-z0-9-*~][a-z0-9-*._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
+
+const USAGE =
+  'Usage: node measure.mjs [--json] [--with-tests] [--ts-config <file>] [--from graph.json] <source folders...>\n' +
+  '  Run from the repo root; source folders are relative to it (e.g. src, or app lib components).\n' +
+  '  --ts-config <file>  the tsconfig that holds the path aliases (default: tsconfig.json when present)\n' +
+  '  --with-tests        count test files too (left out by default, like the gate)\n' +
+  '  --from <file>       read a saved `depcruise --output-type json` result instead of cruising';
+
+class Fail extends Error {}
+
+// ---- input ----
+
+function parseArgs(argv) {
+  const out = { json: false, from: null, tsConfig: null, withTests: false, help: false, folders: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '-h' || a === '--help') out.help = true;
+    else if (a === '--json') out.json = true;
+    else if (a === '--with-tests') out.withTests = true;
+    else if (a === '--from' || a === '--ts-config') {
+      const v = argv[++i];
+      if (!v || v.startsWith('-')) throw new Fail(`${a} needs a file`);
+      if (a === '--from') out.from = v;
+      else out.tsConfig = v;
+    } else if (a.startsWith('-')) throw new Fail(`unknown option ${a}\n${USAGE}`);
+    else {
+      const f = a.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '') || '.';
+      if (path.isAbsolute(a) || f === '..' || f.startsWith('../')) {
+        throw new Fail(`source folders must be relative to the repo root and inside it (got ${a}); run from the repo root`);
+      }
+      out.folders.push(f);
+    }
+  }
+  if (!out.help && out.folders.length === 0) throw new Fail(`no source folders given.\n${USAGE}`);
+  return out;
+}
+
+function cruise(folders, tsConfig) {
+  const local = path.join(process.cwd(), 'node_modules/.bin/depcruise');
+  const [cmd, pre] = existsSync(local)
+    ? [local, []]
+    : ['npx', ['-y', '-p', 'dependency-cruiser@18.9.1', '-p', 'typescript@5', 'depcruise']];
+  const args = [...pre, ...folders, '--no-config', '--ts-pre-compilation-deps', '--do-not-follow', 'node_modules', '--output-type', 'json'];
+  if (tsConfig) {
+    if (!existsSync(tsConfig)) throw new Fail(`--ts-config ${tsConfig}: no such file`);
+    args.push('--ts-config', tsConfig);
+  } else if (existsSync('tsconfig.json')) args.push('--ts-config', 'tsconfig.json');
+  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 30 });
+  if (r.error) throw new Fail(`could not run dependency-cruiser (${cmd}): ${r.error.message}`);
+  if (r.status !== 0) {
+    throw new Fail(`dependency-cruiser failed (exit ${r.status}): ${(r.stderr || r.stdout).trim().split('\n').slice(0, 8).join('\n')}`);
+  }
+  return parseGraph(r.stdout, 'dependency-cruiser output');
+}
+
+function parseGraph(text, what) {
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch (e) {
+    throw new Fail(`${what} is not JSON: ${e.message}`);
+  }
+  if (!json || !Array.isArray(json.modules)) throw new Fail(`${what} has no modules list (expected --output-type json)`);
+  if (json.modules.length === 0) {
+    throw new Fail('dependency-cruiser cruised zero modules: wrong folders, or no TypeScript compiler for .ts files. Fix that before reading anything into the numbers');
+  }
+  return json;
+}
+
+function readFrom(file) {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch (e) {
+    throw new Fail(`cannot read ${file}: ${e.code ?? e.message}`);
+  }
+}
+
+// ---- repo facts outside the graph ----
+
+function workspaces() {
+  if (existsSync('pnpm-workspace.yaml') && /^["']?packages["']?\s*:/m.test(readFileSync('pnpm-workspace.yaml', 'utf8'))) {
+    return 'pnpm-workspace.yaml packages';
+  }
+  if (existsSync('package.json')) {
+    try {
+      const ws = JSON.parse(readFileSync('package.json', 'utf8')).workspaces;
+      const list = Array.isArray(ws) ? ws : ws?.packages;
+      if (Array.isArray(list) && list.length > 0) return 'package.json workspaces';
+    } catch {
+      // an unreadable package.json is not evidence of workspaces
+    }
+  }
+  return null;
+}
+
+/** .py files under the current folder, skipping installs, builds and dot folders. */
+function pythonFiles(dir = '.') {
+  let n = 0;
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const e of entries) {
+    if (e.isDirectory()) {
+      if (!e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) n += pythonFiles(path.join(dir, e.name));
+    } else if (e.isFile() && e.name.endsWith('.py')) n++;
+  }
+  return n;
+}
+
+/**
+ * Is an import that did not resolve a local one (an alias, a relative path, a baseUrl path)
+ * rather than a package subpath? Relative/absolute paths, `#` and `~` prefixes and names that
+ * are not valid package names are local; so is a bare name whose first segment is a file or
+ * folder in the repo root or in a source folder (baseUrl-style imports).
+ */
+function isLocalSpecifier(spec, folders) {
+  if (/^[./#~]/.test(spec)) return true;
+  const seg = spec.split('/');
+  const name = spec.startsWith('@') ? seg.slice(0, 2).join('/') : seg[0];
+  if (!NPM_NAME.test(name)) return true;
+  return ['.', ...folders].some((f) => existsSync(path.join(f, seg[0])) || existsSync(path.join(f, `${seg[0]}.ts`)));
+}
+
+// ---- graph ----
+
+/** The given source folder that holds `file` (longest match), or null. */
+function rootOf(file, folders) {
+  let best = null;
+  for (const f of folders) {
+    if ((f === '.' || file.startsWith(`${f}/`)) && (best === null || f.length > best.length)) best = f;
+  }
+  return best;
+}
+
+const under = (root, file) => (root === '.' ? file : file.slice(root.length + 1));
+const join = (root, seg) => (root === '.' ? seg : `${root}/${seg}`);
+
+/** Top-level folder of a file: the first path segment under its grouping root, or the root itself. */
+function folderOf(file, root) {
+  const seg = under(root, file).split('/');
+  return seg.length === 1 ? root : join(root, seg[0]);
+}
+
+/**
+ * Grouping root per source folder: the folder itself, or, while it holds no code file directly
+ * and all its code sits in one child folder, that child (src -> src/app).
+ */
+function groupingRoots(filesByRoot) {
+  const out = new Map();
+  for (const [root, files] of filesByRoot) {
+    let g = root;
+    for (;;) {
+      const segs = files.map((f) => under(g, f).split('/'));
+      if (segs.some((s) => s.length === 1)) break;
+      const kids = new Set(segs.map((s) => s[0]));
+      if (kids.size !== 1) break;
+      g = join(g, [...kids][0]);
+    }
+    out.set(root, g);
+  }
+  return out;
+}
+
+/** Strongly connected components with more than one member (iterative Tarjan), members sorted. */
+function components(nodes, adj) {
+  let counter = 0;
+  const index = new Map();
+  const low = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const out = [];
+  for (const root of nodes) {
+    if (index.has(root)) continue;
+    const work = [[root, 0]];
+    index.set(root, counter);
+    low.set(root, counter++);
+    stack.push(root);
+    onStack.add(root);
+    while (work.length > 0) {
+      const top = work[work.length - 1];
+      const [v, i] = top;
+      const succ = adj.get(v) ?? [];
+      if (i < succ.length) {
+        top[1]++;
+        const w = succ[i];
+        if (!index.has(w)) {
+          index.set(w, counter);
+          low.set(w, counter++);
+          stack.push(w);
+          onStack.add(w);
+          work.push([w, 0]);
+        } else if (onStack.has(w)) low.set(v, Math.min(low.get(v), index.get(w)));
+        continue;
+      }
+      work.pop();
+      if (work.length > 0) {
+        const parent = work[work.length - 1][0];
+        low.set(parent, Math.min(low.get(parent), low.get(v)));
+      }
+      if (low.get(v) === index.get(v)) {
+        const comp = [];
+        let w;
+        do {
+          w = stack.pop();
+          onStack.delete(w);
+          comp.push(w);
+        } while (w !== v);
+        if (comp.length > 1) out.push(comp.sort());
+      }
+    }
+  }
+  return out.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+}
+
+const adjacencyOf = (pairs) => {
+  const adj = new Map();
+  for (const [a, b] of pairs) {
+    if (!adj.has(a)) adj.set(a, []);
+    adj.get(a).push(b);
+  }
+  for (const list of adj.values()) list.sort();
+  return adj;
+};
+
+function measureGraph(json, folders, { withTests = false } = {}) {
+  const byRoot = new Map(); // source folder -> code files
+  let testFilesLeftOut = 0;
+  let skippedComponentFiles = 0;
+  for (const m of json.modules) {
+    if (m.coreModule || typeof m.source !== 'string') continue;
+    if (m.source.split('/').includes('node_modules')) continue;
+    const root = rootOf(m.source, folders);
+    if (root === null) continue;
+    if (COMPONENT.test(m.source)) {
+      skippedComponentFiles++;
+      continue;
+    }
+    if (!CODE.test(m.source)) continue;
+    if (!withTests && TEST.test(m.source)) {
+      testFilesLeftOut++;
+      continue;
+    }
+    if (!byRoot.has(root)) byRoot.set(root, []);
+    byRoot.get(root).push(m.source);
+  }
+  if (byRoot.size === 0) {
+    throw new Fail(`no TS/JS file was cruised inside ${folders.join(', ')}: not a TS/JS repo, or the wrong folders`);
+  }
+  const roots = groupingRoots(byRoot);
+  const code = new Map(); // file -> top-level folder
+  for (const [root, list] of byRoot) for (const f of list) code.set(f, folderOf(f, roots.get(root)));
+
+  // One entry per file pair; a pair is type-only only when every import behind it is.
+  const pairs = new Map(); // `${from}\0${to}` -> { from, to, typeOnly }
+  const unresolvedLocal = [];
+  let unresolvedPackages = 0;
+  for (const m of json.modules) {
+    if (!code.has(m.source)) continue;
+    for (const d of m.dependencies ?? []) {
+      if (d.coreModule) continue;
+      if (d.couldNotResolve) {
+        const spec = d.module ?? d.resolved ?? '';
+        if (isLocalSpecifier(spec, folders)) unresolvedLocal.push(`${m.source} -> ${spec}`);
+        else unresolvedPackages++;
+        continue;
+      }
+      if (!code.has(d.resolved) || d.resolved === m.source) continue;
+      const typeOnly = (d.dependencyTypes ?? []).includes('type-only');
+      const k = `${m.source}\u0000${d.resolved}`;
+      const cur = pairs.get(k);
+      if (cur) cur.typeOnly = cur.typeOnly && typeOnly;
+      else pairs.set(k, { from: m.source, to: d.resolved, typeOnly });
+    }
+  }
+  unresolvedLocal.sort();
+  const files = [...code.keys()].sort();
+  const all = [...pairs.values()];
+  const cyclesAll = components(files, adjacencyOf(all.map((p) => [p.from, p.to])));
+  const cyclesRuntime = components(files, adjacencyOf(all.filter((p) => !p.typeOnly).map((p) => [p.from, p.to])));
+
+  const perDir = new Map();
+  for (const f of files) {
+    const d = path.posix.dirname(f);
+    perDir.set(d, (perDir.get(d) ?? 0) + 1);
+  }
+  let flattest = null;
+  for (const [folder, n] of [...perDir].sort()) if (!flattest || n > flattest.files) flattest = { folder, files: n };
+  flattest.share = flattest.files / files.length;
+
+  const folderEdges = new Map(); // `${a}\0${b}` -> { from, to, imports, typeOnly }
+  for (const p of all) {
+    const a = code.get(p.from);
+    const b = code.get(p.to);
+    if (a === b) continue;
+    const k = `${a}\u0000${b}`;
+    if (!folderEdges.has(k)) folderEdges.set(k, { from: a, to: b, imports: 0, typeOnly: 0 });
+    const e = folderEdges.get(k);
+    e.imports++;
+    if (p.typeOnly) e.typeOnly++;
+  }
+  const edgeList = [...folderEdges.values()].sort((x, y) => (`${x.from}\0${x.to}` < `${y.from}\0${y.to}` ? -1 : 1));
+  const topFolders = [...new Set(code.values())].sort();
+  const folderLoops = components(topFolders, adjacencyOf(edgeList.map((e) => [e.from, e.to]))).map((members) => {
+    const inLoop = new Set(members);
+    return { folders: members, edges: edgeList.filter((e) => inLoop.has(e.from) && inLoop.has(e.to)) };
+  });
+
+  return {
+    files: files.length,
+    testFilesLeftOut,
+    skippedComponentFiles,
+    unresolved: { local: { count: unresolvedLocal.length, examples: unresolvedLocal.slice(0, 5) }, packages: unresolvedPackages },
+    codeFolders: perDir.size,
+    flattest,
+    grouping: [...roots].filter(([r, g]) => r !== g).map(([folder, groupedBy]) => ({ folder, groupedBy })),
+    topFolders: topFolders.length,
+    fileCycles: {
+      all: { count: cyclesAll.length, cycles: cyclesAll },
+      withoutTypeOnly: { count: cyclesRuntime.length, cycles: cyclesRuntime },
+    },
+    folderLoops,
+  };
+}
+
+/** SKILL.md Step 0 table, top to bottom; the first row that fits. */
+function pick(m, ws) {
+  const circles = m.fileCycles.all.count;
+  const loops = m.folderLoops.length;
+  if (ws) {
+    return {
+      pick: 'none',
+      row: 'a monorepo with workspace packages',
+      reason: `a monorepo with workspace packages (${ws}): none from this skill; use the package manager's strict mode plus Nx enforce-module-boundaries or eslint-plugin-boundaries`,
+    };
+  }
+  if (m.unresolved.local.count > 0) {
+    return {
+      pick: 'undecided',
+      row: 'not measured',
+      reason: `${m.unresolved.local.count} local imports could not be resolved, so circles and loops may be missing; pass the tsconfig that holds the path aliases with --ts-config <file> (or fix the paths) and measure again`,
+    };
+  }
+  if (m.files < FEW_FILES && circles === 0 && loops === 0) {
+    return {
+      pick: 'none',
+      row: 'under about 50 files, no circular imports, no folder loops',
+      reason: `under about 50 files (${m.files}), no circular imports, no folder loops: none, or one rule if there is one boundary worth naming`,
+    };
+  }
+  // Folder counts for rows 7 and 8 are top-level folders, the unit the loops are measured in.
+  const flat = m.flattest.share > 0.5;
+  if (flat || m.topFolders < FEW_FOLDERS) {
+    const why = flat
+      ? `mostly one flat folder (${m.flattest.files} of ${m.files} code files directly in ${m.flattest.folder})`
+      : `under about 5 top-level folders that hold code (${m.topFolders})`;
+    const noted = loops > 0 ? ' (folder loop noted above)' : '';
+    const row = 'mostly one flat folder, or under about 5 code folders';
+    return circles > 0
+      ? { pick: 'cycles', row, reason: `${why}, and ${circles} file-level circle(s)${noted}` }
+      : { pick: 'none', row, reason: `${why}, and no file-level circle${noted}` };
+  }
+  if (loops > 0) {
+    return {
+      pick: 'layers',
+      row: '5 or more code folders with a folder loop or upward imports',
+      reason: `${m.topFolders} top-level code folders and ${loops} loop(s) between them: the full gate`,
+    };
+  }
+  // No row fits: upward imports cannot be seen without a layer table.
+  return {
+    pick: 'undecided',
+    row: 'no row fits',
+    reason:
+      `no row fits: ${m.topFolders} top-level code folders but no folder loop, and upward imports need a layer table; ` +
+      (circles > 0
+        ? `${circles} file-level circle(s), so install nothing heavier than cycles until the owner names layers`
+        : 'no file circle either, so install nothing until the owner names upward imports to stop'),
+  };
+}
+
+const HAND_CHECK =
+  'Not judged here, check by hand: whether the real boundary is a process call (subprocess or HTTP) rather than an import (then: none); ' +
+  'the Python rows; and whether there is one boundary that must hold (then: one rule).';
+
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+function text(r) {
+  const lines = [];
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  lines.push(`TS/JS files: ${r.files}${r.workspaces ? `; workspace packages: yes (${r.workspaces})` : '; workspace packages: none'}; Python files: ${r.pythonFiles}`);
+  lines.push(`test files left out: ${r.testFilesLeftOut}${r.testFilesLeftOut > 0 ? ' (the gate does not check them; --with-tests counts them)' : ''}`);
+  if (r.skippedComponentFiles > 0) lines.push(`.vue/.svelte files not measured: ${r.skippedComponentFiles}`);
+  lines.push(`local imports that could not be resolved: ${r.unresolved.local.count}${r.unresolved.packages > 0 ? ` (plus ${r.unresolved.packages} package subpath(s), left out)` : ''}`);
+  for (const e of r.unresolved.local.examples) lines.push(`  ${e}`);
+  lines.push(`folders that hold code: ${r.codeFolders} (${r.topFolders} top-level)`);
+  for (const g of r.grouping) lines.push(`  ${g.folder} grouped by the folders under ${g.groupedBy} (all its code sits there)`);
+  lines.push(`most-populated folder: ${r.flattest.folder}, ${r.flattest.files} of ${r.files} code files directly in it (${pct(r.flattest.share)})`);
+  const circles = (label, c) => {
+    lines.push(`file-level circular imports ${label}: ${c.count}`);
+    for (const members of c.cycles.slice(0, 10)) lines.push(`  ${members.join(', ')}`);
+    if (c.cycles.length > 10) lines.push(`  ... and ${c.cycles.length - 10} more`);
+  };
+  circles('(type-only imports included)', r.fileCycles.all);
+  circles('(type-only imports left out)', r.fileCycles.withoutTypeOnly);
+  lines.push(
+    `loops between top-level folders: ${r.folderLoops.length} — a pre-table estimate, grouped by the first folder ` +
+      'under each source folder; a gate with a layer table groups modules differently and will report different loops',
+  );
+  for (const loop of r.folderLoops) {
+    lines.push(`  loop of ${loop.folders.length}: ${loop.folders.join(', ')}`);
+    const byWeight = [...loop.edges].sort((a, b) => b.imports - a.imports);
+    for (const e of byWeight.slice(0, EDGES_SHOWN)) {
+      lines.push(`    ${e.from} → ${e.to}: ${plural(e.imports, 'import')}, ${e.typeOnly} declared type-only`);
+    }
+    if (byWeight.length > EDGES_SHOWN) lines.push(`    ... and ${byWeight.length - EDGES_SHOWN} more edges (full list in --json)`);
+  }
+  lines.push('upward imports: not measured (they need a layer table; none is invented here)');
+  lines.push('');
+  lines.push(`pick: ${r.pick.pick} — ${r.pick.reason}`);
+  lines.push(HAND_CHECK);
+  return `${lines.join('\n')}\n`;
+}
+
+function main(argv) {
+  const opts = parseArgs(argv);
+  if (opts.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return;
+  }
+  const json = opts.from ? parseGraph(readFrom(opts.from), opts.from) : cruise(opts.folders, opts.tsConfig);
+  const m = measureGraph(json, opts.folders, { withTests: opts.withTests });
+  const ws = workspaces();
+  const report = { sourceFolders: opts.folders, ...m, workspaces: ws, pythonFiles: pythonFiles(), pick: pick(m, ws), handCheck: HAND_CHECK };
+  process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : text(report));
+}
+
+try {
+  main(process.argv.slice(2));
+} catch (e) {
+  console.error(`measure: ${e instanceof Fail ? e.message : `could not measure: ${e?.stack ?? e}`}`);
+  process.exit(2);
+}

@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.7 (2026-12-24)
+
+From issue #1 and an adversarial review (accept with fixes; all fixed).
+
+- `reference/measure.mjs`: Step 0 as a script. No table and nothing installed needed (local dependency-cruiser, else pinned npx). Reports files, top-level folders, file circles with and without type-only imports, folder loops with per-edge import and type-only counts, unresolved local imports, and the pick with its reason. Test files left out by default (`--with-tests`); `--ts-config` for aliases outside `tsconfig.json`; `--json`. Picks `undecided` instead of a false "clean" when local imports do not resolve or no row fits. Folder loops are labelled a pre-table estimate.
+- Gate: module edges show "N imports, M type-only" (labels only; type-only imports still count). A loop names a file-level circle only when one crosses modules along the printed chain.
+- Messages name no package manager (`node scripts/arch/check-deps.mjs --update`). `.husky/` counts as gate machinery like `.githooks/`. Hooks are safe under `sh -e`. The loop search no longer recurses.
+- Known limits: `import('x').T` type expressions are not counted as type-only; lefthook and pre-commit-framework config changes give no machinery notice.
+- Tests: 164 (process-spawning tests get a 30 s timeout).
+
 ## v1.6 (2026-12-24)
 
 Docs only, from issues #1 and #3 and an adversarial review of them.
