@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.1 (2026-12-24)
+
+- Renamed from `layered-architecture` to `spaghetti-guard` (skill name, repo, folder). No change to the code or the instructions.
+
 ## v1.0 (2026-12-24)
 
 First versioned release, after two adversarial reviews and a setup test on a `src/` layout.

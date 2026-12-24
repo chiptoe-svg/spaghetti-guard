@@ -1,4 +1,6 @@
-# layered-architecture skill
+# spaghetti-guard
+
+"Spaghetti code" is code where everything is tangled up with everything else. This skill guards against the tangle between files and folders: it gives the code layers, blocks new tangles at commit, merge and push, and guides the cleanup of the tangles already there. (It does not judge the complexity inside a single function; ESLint's `complexity` and `max-depth` rules cover that.)
 
 A Claude Code skill that sets up and maintains a blocking layer check for a single-package TypeScript or JavaScript repo. Every module gets a layer, no import may point up a layer, and modules may not import each other in a loop. Today's violations go in a baseline that may only shrink.
 
@@ -11,7 +13,7 @@ A Claude Code skill that sets up and maintains a blocking layer check for a sing
 Clone into the skills folder:
 
 ```sh
-git clone https://github.com/chiptoe-svg/layered-architecture-skill.git ~/.claude/skills/layered-architecture
+git clone https://github.com/chiptoe-svg/spaghetti-guard.git ~/.claude/skills/spaghetti-guard
 ```
 
 ## Versions

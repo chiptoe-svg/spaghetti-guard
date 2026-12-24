@@ -1,9 +1,9 @@
 ---
-name: layered-architecture
+name: spaghetti-guard
 description: Use when a TypeScript or JavaScript codebase's import graph has tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when setting up layer or architecture enforcement (dependency-cruiser, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
 ---
 
-# Layered architecture
+# Spaghetti guard
 
 Give every module a layer. An import may target its own layer or a lower one, never a higher one, and modules may not import each other in a loop. A blocking check enforces it. Today's violations sit in a baseline that may only shrink.
 
