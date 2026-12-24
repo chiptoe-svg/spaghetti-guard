@@ -2,7 +2,7 @@
 
 ## v1.1 (2026-12-24)
 
-- Renamed from `layered-architecture` to `spaghetti-guard` (skill name, repo, folder). No change to the code or the instructions.
+- Renamed from `layered-architecture` to `spaghetti-guard` (skill name, repo, folder). No change to the code or the instructions. The description now mentions "spaghetti code" so the skill is found by that phrase.
 
 ## v1.0 (2026-12-24)
 

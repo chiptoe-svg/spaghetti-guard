@@ -1,6 +1,6 @@
 ---
 name: spaghetti-guard
-description: Use when a TypeScript or JavaScript codebase's import graph has tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when setting up layer or architecture enforcement (dependency-cruiser, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
+description: Use when a TypeScript or JavaScript codebase has turned into spaghetti code at the file and folder level, its import graph tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when setting up layer or architecture enforcement (dependency-cruiser, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
 ---
 
 # Spaghetti guard
