@@ -12,6 +12,8 @@ For whoever develops this skill next. Working rules are in `CLAUDE.md`; this pag
 
 Built as a layer + module-loop gate for that first repo: dependency-cruiser rules, shrink-only baselines, a snapshot of the git index, and pre-commit / pre-merge-commit / pre-push hooks. Two adversarial reviews hardened it (v1.0). v1.4 added the Mermaid layer graph and the shortest-chain loop message. A prior-art survey of about 40 tools found none doing the whole job; dependency-cruiser's own shrink-only baseline was tested and rejected (it lets growth through, drops a renamed file's entries, and silently creates a missing baseline). Trials on four other repos (a flat-src TS app, a small `node --test` app, a Python service, a small Python repo with a subprocess boundary) adopted nothing, so v1.6 made the skill start with "measure, then pick" (none / one rule / cycles / layers / Python via import-linter), with each recommended config tested. v1.7 added `reference/measure.mjs` (Step 0 with no layer table), type-only counts, package-manager-neutral messages, `.husky/` support and `sh -e` safe hooks. In the first repo the gate took module loops from 178 to 0 and upward imports from 62 to 1.
 
+v1.8 made the repo self-contained: `npm test` runs `dev/test.mjs`, which builds an adopting repo's layout from `reference/` in a temp folder and runs the shipped tests there unmodified, so they also check SKILL.md's copy steps. `reference/tests/fixtures/src-app` is a second repo with its own layer table.
+
 ## Decided, with reasons (reopen only with new evidence)
 
 - **No default layer for unknown modules:** it would let new code land on the wrong layer, which `unmapped-module` exists to stop.
@@ -27,10 +29,9 @@ Built as a layer + module-loop gate for that first repo: dependency-cruiser rule
 
 ## Backlog, in order
 
-1. **v1.8: make this repo self-contained.** Today `reference/tests` only run inside an adopting repo (they assume that repo's `lib/` layout and layer table). Add a `package.json` (pinned dependency-cruiser 18.9.1, typescript 5, vitest), fixture repos with their own table under `reference/tests/fixtures`, and run all of the roughly 170 tests from here. Until then, a change can only be tested by copying `reference/` into an adopting repo.
-2. **Prefix modules for flat repos,** only on a real request: unmatched files must still fail, prefixes may not overlap, no catch-all.
-3. **Maybe:** a `no-circular` rule inside the shrink-only baseline, after testing that dependency-cruiser reports cycle entries stably from run to run.
-4. **Possible sibling skills (not this repo):** a self-trimming project state file (summary / recent history / next session, kept under 12 KB by a hook) and an ESLint "no worse than today" ratchet (bulk suppressions plus a staged-file pre-commit step). Both exist in the first repo.
+1. **Prefix modules for flat repos,** only on a real request: unmatched files must still fail, prefixes may not overlap, no catch-all.
+2. **Maybe:** a `no-circular` rule inside the shrink-only baseline, after testing that dependency-cruiser reports cycle entries stably from run to run.
+3. **Possible sibling skills (not this repo):** a self-trimming project state file (summary / recent history / next session, kept under 12 KB by a hook) and an ESLint "no worse than today" ratchet (bulk suppressions plus a staged-file pre-commit step). Both exist in the first repo.
 
 ## Useful facts found along the way
 

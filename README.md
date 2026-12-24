@@ -116,4 +116,4 @@ git clone https://github.com/chiptoe-svg/spaghetti-guard.git ~/.claude/skills/sp
 
 Releases are git tags (`v1.0`, `v1.1`, ...). A repo that adopts the guard should record the version it copied in its agent instructions (for example the "Layers" section of CLAUDE.md), so later fixes can be carried over. See `CHANGELOG.md`.
 
-The tests in `reference/tests/` run inside a repo that has adopted the guard (`pnpm vitest run tests/arch/`), not in this repo.
+To run the tests from this repo: `npm ci`, then `npm test`. That lays `reference/` out in a temporary folder as a repo that has adopted the guard has it, and runs the tests there. In an adopting repo they run in place (`pnpm vitest run tests/arch/ --exclude '**/fixtures/**'`).

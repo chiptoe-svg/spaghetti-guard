@@ -165,13 +165,13 @@ How it behaves:
    - A folder that mixes kinds (an `ai/` folder holding both provider plumbing and feature code) can be split by path without moving files.
    - The table is the one decision that is expensive to change later.
 3. **Copy `reference/` into the repo:**
-   - `layers.cjs`, `module-graph.mjs`, `check-deps.mjs` and `graph.mjs` go to `scripts/arch/`.
+   - `layers.cjs`, `module-graph.mjs`, `check-deps.mjs`, `graph.mjs` and `measure.mjs` go to `scripts/arch/` (the gate does not use `measure.mjs`; its bundled tests do).
    - Add `/arch-graph.md` to `.gitignore` (the generated graph is not committed).
    - `dependency-cruiser.cjs` goes to `.dependency-cruiser.cjs`.
    - `tests/*` goes to `tests/arch/`.
    - Add the devDependencies: exact-pinned `dependency-cruiser@18.9.1`, `typescript` (5.x; without it dependency-cruiser cruises nothing and the check says "zero modules"), and `vitest` for the bundled tests.
    - Add the script `"lint:deps": "node scripts/arch/check-deps.mjs"`.
-   - Exclude `tests/arch/fixtures` from the type check and the linter.
+   - Exclude `tests/arch/fixtures` from the type check, the linter and the test runner (vitest: `--exclude '**/fixtures/**'`, or `test.exclude` in its config). Some fixtures are named `*.test.mts` on purpose and fail as empty suites otherwise.
 4. **Edit the `TABLE` at the top of `layers.cjs`, and nothing else in the scripts:**
    - `roots` (scanned folders or single files, each `self` or `children`);
    - `splits`;
@@ -183,8 +183,8 @@ How it behaves:
    - To make each subfolder of one folder its own module (`src/features/billing`, `src/features/reports`), use a split with an empty keep list: `splits: [{ module: 'src/features', keep: [] }]`.
    - Delete the reference table's entries (they describe the repo the reference came from); do not keep them.
    - If the repo uses npm or yarn instead of pnpm, change `pnpm` in the hook messages and in these steps.
-   - Run the bundled tests (`pnpm vitest run tests/arch/`). The tests named `pairwise parity` and the `moduleOf`/`layerOf` parity test check your table; they must pass.
-   - Most other tests use fixture repos built for a `lib/` layout and the reference table. On any other layout, expect most of `check-deps.test.ts`, `hooks.test.ts`, `module-graph.test.ts` and the fixture cases in `layer-rules.test.ts` to fail. Port their fixtures to your layout, or keep them running against the reference table (they test the gate's mechanics, not your table). Do not delete them silently: they are the gate's regression tests.
+   - Run the bundled tests (`pnpm vitest run tests/arch/ --exclude '**/fixtures/**'`). The tests named `pairwise parity` and the `moduleOf`/`layerOf` parity test check your table; they must pass.
+   - Most other tests use fixture repos built for a `lib/` layout and the reference table. On any other layout, expect most of `check-deps.test.ts`, `hooks.test.ts`, `module-graph.test.ts` and the fixture cases in `layer-rules.test.ts` to fail. Port their fixtures to your layout, or keep them running against the reference table (they test the gate's mechanics, not your table). Do not delete them silently: they are the gate's regression tests. `other-table.test.ts` brings its own table and a `src/` layout, so it must pass whatever your table says.
 5. **Install the hooks before anything else touches git:**
    - Make sure `core.hooksPath` points at the repo's hook folder for every clone (`"prepare": "git config core.hooksPath .githooks || true"`).
    - Copy `reference/hooks/layer-gate.sh` (the shared blocking check), `pre-merge-commit` and `pre-push` into the hook folder.
@@ -221,7 +221,7 @@ How it behaves:
 The gate itself does not depend on pnpm or vitest: the hooks run `node scripts/arch/check-deps.mjs` directly, and the checker only needs `dependency-cruiser` and `typescript` in `node_modules`. What assumes pnpm and vitest is text and tooling around it:
 
 - **npm or yarn:** use `npm run lint:deps` / `yarn lint:deps` in every command in these steps, the `prepare` script works unchanged, and change the word `pnpm` in the checker's messages (`UPDATE_HINT` and the two "dependency-cruiser not installed" errors in `check-deps.mjs`). `GATE_PATHS` and the workspace check name `pnpm-workspace.yaml`; on npm or yarn the `workspaces` key in `package.json` is what the monorepo check reads, and it already does.
-- **A repo that tests with `node --test` (or jest):** the bundled tests import only `describe`, `it` and `expect` from vitest and use no mocks. Either add vitest as a devDependency just for them and run `npx vitest run tests/arch/`, or port them: `node:test` for `describe`/`it`, and `node:assert/strict` in place of `expect` (`toBe` → `strictEqual`, `toEqual` → `deepStrictEqual`, `toContain` → `ok(x.includes(...))`, `toMatch` → `match`). Keeping vitest for these five files is the smaller change; say which you chose in the repo's agent instructions.
+- **A repo that tests with `node --test` (or jest):** the bundled tests import only `describe`, `it`, `expect`, `afterEach` and `vi` (for a longer timeout) from vitest and use no mocks. Either add vitest as a devDependency just for them and run `npx vitest run tests/arch/ --exclude '**/fixtures/**'`, or port them: `node:test` for `describe`/`it`, and `node:assert/strict` in place of `expect` (`toBe` → `strictEqual`, `toEqual` → `deepStrictEqual`, `toContain` → `ok(x.includes(...))`, `toMatch` → `match`). Keeping vitest for these files is the smaller change; say which you chose in the repo's agent instructions.
 
 ## When the check blocks you
 

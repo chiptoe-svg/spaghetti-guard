@@ -11,7 +11,7 @@ This repo is a Claude Code skill: `SKILL.md`, `cleanup.md`, `README.md`, `CHANGE
 ## Releasing
 
 1. Every behavior change has a test seen failing first (red), then passing.
-2. Run the tests (once v1.8 lands: from this repo; until then, inside an adopting repo's `tests/arch/`).
+2. Run the tests from this repo: `npm ci`, then `npm test` (about 3 minutes on two cores; one file: `npm test -- tests/arch/hooks.test.ts`; `-- --keep` leaves the temp repo in place).
 3. A hostile, verify-by-running review by a fresh agent before tagging anything that changes the checker, hooks or measure script. Fix its Critical and Important findings; record what was declined and why.
 4. Update `CHANGELOG.md`, tag `vX.Y`, push `main` and the tag, then move the installed copy forward.
 5. Reply on GitHub issues only once the fix has shipped; close with the version that fixed it.

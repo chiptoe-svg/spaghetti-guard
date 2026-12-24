@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.8 (unreleased)
+
+The repo is self-contained. No change to the checker, the hooks or the measure script.
+
+- `npm ci && npm test` runs all the bundled tests from this repo. `dev/test.mjs` lays `reference/` out in a temp folder as SKILL.md's setup steps do and runs vitest there; dependency-cruiser, typescript and vitest are pinned in `package.json`.
+- New `reference/tests/other-table.test.ts` with `fixtures/src-app`: the gate end to end on a `src/` layout with its own table, alias and test-file pattern. It passes whatever table the adopting repo uses.
+- SKILL.md corrections found by running it: keep `tests/arch/fixtures` out of the test runner too (two fixtures are named `*.test.mts`), and copy `measure.mjs` with the rest, since its tests need it.
+- Tests: 172.
+
 ## v1.7 (2026-12-24)
 
 From issue #1 and an adversarial review (accept with fixes; all fixed).
