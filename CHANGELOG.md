@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2 (2026-12-24)
+
+- README explains the two kinds of spaghetti (between files, inside a function), what this skill does about the first, and which ESLint rules handle the second. No change to the code or the skill instructions.
+
 ## v1.1 (2026-12-24)
 
 - Renamed from `layered-architecture` to `spaghetti-guard` (skill name, repo, folder). No change to the code or the instructions. The description now mentions "spaghetti code" so the skill is found by that phrase.
