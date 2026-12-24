@@ -16,6 +16,11 @@ const COMPONENT = /\.(?:vue|svelte)$/;
 const TEST = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:^|\/)(?:__tests__|__mocks__)\//;
 const FEW_FILES = 50; // "under about 50 files"
 const FEW_FOLDERS = 5; // "under about 5 folders that hold code" / "5 or more code folders"
+const MAX_FILE_LINES = 500; // the starting limit in limits.config.json
+const DATABASES = new Set([
+  'pg', 'postgres', 'mysql', 'mysql2', 'better-sqlite3', 'sqlite3', 'node:sqlite', 'mongodb', 'mongoose', 'redis', 'ioredis',
+  '@prisma/client', 'drizzle-orm', 'kysely', 'knex', 'typeorm', 'sequelize', '@supabase/supabase-js', '@libsql/client',
+]);
 const EDGES_SHOWN = 12; // per folder loop in the text report; --json has all
 const SKIP_DIRS = new Set(['node_modules', 'venv', '__pycache__', 'dist', 'build']);
 // A valid npm package name (validate-npm-package-name), for telling a package subpath from an alias.
@@ -332,6 +337,7 @@ function measureGraph(json, folders, { withTests = false } = {}) {
 
   return {
     files: files.length,
+    limits: measureLimits(json, files),
     testFilesLeftOut,
     skippedComponentFiles,
     unresolved: { local: { count: unresolvedLocal.length, examples: unresolvedLocal.slice(0, 5) }, packages: unresolvedPackages },
@@ -345,6 +351,67 @@ function measureGraph(json, folders, { withTests = false } = {}) {
     },
     folderLoops,
   };
+}
+
+/**
+ * What the limits check (limits.mjs) would have to do here: files over the starting size, and
+ * how far database packages, fetch and process.env are spread. Lines leave out blank lines but
+ * not comments (no parser here); fetch and process.env are a text search.
+ */
+function measureLimits(json, files) {
+  const code = new Set(files);
+  const spreadOf = (list) => ({ files: list.length, folders: new Set(list.map((f) => path.posix.dirname(f))).size });
+  const sizes = [];
+  const text = { fetch: [], env: [] };
+  for (const file of files) {
+    let t;
+    try {
+      t = readFileSync(file, 'utf8');
+    } catch {
+      continue; // a saved cruise (--from) of files that are not here
+    }
+    sizes.push({ file, lines: t.split('\n').filter((l) => l.trim() !== '').length });
+    if (/(?<![\w$.])(?:(?:globalThis|window|self)\.)?fetch\(/.test(t)) text.fetch.push(file);
+    if (/\bprocess\.env\b|\bimport\.meta\.env\b/.test(t)) text.env.push(file);
+  }
+  const users = new Map(); // database package -> files with a value import of it
+  for (const m of json.modules) {
+    if (!code.has(m.source)) continue;
+    for (const d of m.dependencies ?? []) {
+      if ((d.dependencyTypes ?? []).includes('type-only') || typeof d.module !== 'string') continue;
+      const seg = d.module.split('/');
+      const name = seg.slice(0, d.module.startsWith('@') ? 2 : 1).join('/');
+      if (!DATABASES.has(name)) continue;
+      if (!users.has(name)) users.set(name, new Set());
+      users.get(name).add(m.source);
+    }
+  }
+  const databases = [...users].map(([name, set]) => ({ package: name, ...spreadOf([...set]) })).sort((a, b) => b.files - a.files);
+  sizes.sort((a, b) => b.lines - a.lines || (a.file < b.file ? -1 : 1));
+  const over = sizes.length === 0 ? null : sizes.filter((x) => x.lines > MAX_FILE_LINES).length;
+  const suggest = [];
+  if (over > 0) suggest.push('size limits');
+  if (databases.some((d) => d.folders > 1)) suggest.push('package boundaries');
+  return { maxFileLines: MAX_FILE_LINES, over, largest: sizes.slice(0, 5), spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest };
+}
+
+function limitsText(l) {
+  const at = (s) => `${plural(s.files, 'file')} in ${plural(s.folders, 'folder')}`;
+  const lines = [];
+  if (l.over === null) lines.push('file sizes: not read (the files are not here)');
+  else {
+    lines.push(`files over ${l.maxFileLines} lines (blank lines left out, comments counted): ${l.over}; largest:`);
+    for (const f of l.largest) lines.push(`  ${f.file}: ${f.lines}`);
+  }
+  for (const d of l.spread.databases) lines.push(`database package ${d.package}: imported by ${at(d)}`);
+  lines.push(`files that mention fetch(: ${at(l.spread.fetch)}; process.env: ${at(l.spread.env)} (a text search)`);
+  const why = [];
+  if (l.suggest.includes('size limits')) why.push(`size limits — ${plural(l.over, 'file')} over ${l.maxFileLines} lines`);
+  if (l.suggest.includes('package boundaries')) {
+    why.push(`package boundaries — ${l.spread.databases.filter((d) => d.folders > 1).map((d) => `${d.package} in ${d.folders} folders`).join(', ')}`);
+  }
+  const also = why.length > 0 ? `also: ${why.join('; ')}. See "Limits" in SKILL.md; it stacks with any pick above` : 'also: nothing more; no file over the limit seen and no database package in several folders';
+  return { lines, also };
 }
 
 /** SKILL.md Step 0 table, top to bottom; the first row that fits. */
@@ -440,8 +507,11 @@ function text(r) {
     if (byWeight.length > EDGES_SHOWN) lines.push(`    ... and ${byWeight.length - EDGES_SHOWN} more edges (full list in --json)`);
   }
   lines.push('upward imports: not measured (they need a layer table; none is invented here)');
+  const limits = limitsText(r.limits);
+  lines.push(...limits.lines);
   lines.push('');
   lines.push(`pick: ${r.pick.pick} — ${r.pick.reason}`);
+  lines.push(limits.also);
   lines.push(HAND_CHECK);
   return `${lines.join('\n')}\n`;
 }

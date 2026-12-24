@@ -1,17 +1,18 @@
 ---
 name: spaghetti-guard
-description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code at the file and folder level, its import graph tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
+description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code at the file and folder level, its import graph tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when source files or functions keep growing, when database, fetch or process.env access is scattered through an app, when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
 ---
 
 # Spaghetti guard
 
 Give every module a layer. An import may target its own layer or a lower one, never a higher one, and modules may not import each other in a loop. A blocking check enforces it. Today's violations sit in a baseline that may only shrink.
 
-That full gate pays off only in some repos. **Measure first and pick the lightest check that catches the tangles the repo actually has** (Step 0); for some repos the right answer is nothing.
+That full gate pays off only in some repos. **Measure first and pick the lightest check that catches the tangles the repo actually has** (Step 0); for some repos the right answer is nothing. A separate, lighter check covers files that only grow and packages used from everywhere ("Limits").
 
 | Job | Where |
 |---|---|
 | Decide what, if anything, to install | this file, "Step 0: measure, then pick" |
+| Stop files and functions growing, keep database, network and settings access in one place | this file, "Limits" |
 | Set the full gate up in a repo | this file, "Setup" |
 | Burn down the existing violations and loops | [cleanup.md](cleanup.md) |
 | Write code in a repo that has the gate, or get unblocked | this file, "When the check blocks you" |
@@ -139,6 +140,62 @@ ancestors =
 
 Run `lint-imports` in the pre-commit hook; it exits non-zero on a broken contract. Grandfather today's violations as exact pairs in `ignore_imports` (`app.data.store -> app.features.billing.api`), **never wildcards**, which would swallow new violations. An entry whose import has been fixed fails the run until it is removed, so the list cannot go stale. What is missing compared with the TS gate: nothing blocks adding an entry; treat any change to `.importlinter` as needing the owner's approval, and say so in the agent instructions. There is no merge or push hook and no rename handling.
 
+## Limits: file size, function size, package boundaries
+
+For TypeScript and JavaScript. Needs no layer table, works on a flat repo, and stacks with any pick above, **none** included. `measure.mjs` prints an `also:` line that says whether it fits: a file over 500 lines, or a database package imported in several folders. If it says nothing more is needed, do not install this.
+
+It does three things:
+- **Size:** a file or function may not pass its limit; one that already has may not grow. Blank lines and comments do not count.
+- **Boundaries:** only the named folders may import a package, use a global such as `fetch`, or read `process.env`.
+- **A "where things go" section** in CLAUDE.md, written from the same settings, so an agent knows the rules before it writes.
+
+ESLint's stock rules detect; `limits.mjs` keeps the list of today's violations, which may only shrink. The repo's own ESLint config is neither read nor changed.
+
+### Set it up
+
+1. **Agree on the settings with the owner.** Copy `reference/limits.config.json` to the repo root and edit it:
+   - `folders`: where the code is. `ignore`: generated code, by path.
+   - `maxFileLines`, `maxFunctionLines`: 500 and 100 are judgment, not measured optima. Leave either out to switch it off.
+   - `boundaries`: delete the examples and keep what is true here. **Start with one**, usually the database. Each needs `name`, `only` (folders or files) and at least one of `packages`, `globals`, `env: true`. `why` ends up in the message and the section.
+   - `places`: one line per folder on what belongs there.
+2. **Copy** `reference/limits.mjs` to `scripts/arch/` and `reference/hooks/limits-gate.sh` to the hook folder (`chmod +x`). Add `eslint` (9 or later) and `typescript-eslint` as devDependencies if the repo lacks them.
+3. **Create the list:** `node scripts/arch/limits.mjs --update --init`. Show the owner the counts it prints. If nearly everything is listed, the settings are wrong: change them and run it again (allowed until the list is committed).
+4. **Write the section:** `node scripts/arch/limits.mjs --guide` (or `--guide AGENTS.md`).
+5. **Call it from the hooks,** right after the `#!` line and before anything that can `exit 0`:
+   - `pre-commit` and `pre-merge-commit`: `"$(dirname "$0")/limits-gate.sh" commit || exit 1`
+   - `pre-push`, which has to hand git's input on to whatever follows:
+
+     ```sh
+     refs=$(cat)
+     printf '%s\n' "$refs" | "$(dirname "$0")/limits-gate.sh" push || exit 1
+     exec <<REFS
+     $refs
+     REFS
+     ```
+   - If a hook does not exist, create it with `#!/bin/sh` and that line, and `chmod +x` it. `core.hooksPath` must point at the folder in every clone (Setup, step 5).
+6. **Commit** the settings, list, script, hooks and section together.
+7. **Prove it blocks:** add one line of code to a listed file, commit, and see it refused. Undo it.
+8. **CI, if any:** `node scripts/arch/limits.mjs --commit HEAD --base origin/main`, with enough history for a merge base.
+
+### Working with it
+
+- After making something smaller, run `node scripts/arch/limits.mjs --update` and stage the list, which locks the gain in. Until then the old number stands and the code could grow back to it.
+- Lowering a limit or adding a boundary: edit the settings, run `--update`, commit both. Only what the old settings allowed can enter the list. The hook prints a notice, because the owner must approve a settings change.
+- It takes about 6 seconds on 428 files, on every commit that touches checked code.
+
+### What it does not stop
+
+`--no-verify` on push, `core.hooksPath` overrides and an unstaged edit to the hook file, as for the layer gate. Also:
+- access through a wrapper: if `src/db` exports a raw connection, anyone may use it;
+- network calls inside a package that is not named, and aliases (`const f = globalThis`);
+- `import(variable)` and other paths built at run time;
+- tests, `.d.ts`, `.vue` and `.svelte` files, which are not checked;
+- loosened settings: a raised limit passes, with the notice;
+- a function that shrank making room for another in the same file to grow to its old size (functions are compared by size rank, not by name);
+- code split badly to get under a limit. Read the split.
+
+Not tried on a monorepo.
+
 ## Setup (TypeScript / JavaScript, single package): the **layers** pick
 
 A proven implementation is in `reference/` (dependency-cruiser 18.9.1 underneath, plus tests). **Adapt it; do not write a new checker.** Monorepos with workspace packages (`packages/*`) are not supported: the hook fails closed there.
@@ -165,7 +222,7 @@ How it behaves:
    - A folder that mixes kinds (an `ai/` folder holding both provider plumbing and feature code) can be split by path without moving files.
    - The table is the one decision that is expensive to change later.
 3. **Copy `reference/` into the repo:**
-   - `layers.cjs`, `module-graph.mjs`, `check-deps.mjs`, `graph.mjs` and `measure.mjs` go to `scripts/arch/` (the gate does not use `measure.mjs`; its bundled tests do).
+   - `layers.cjs`, `module-graph.mjs`, `check-deps.mjs`, `graph.mjs`, `measure.mjs` and `limits.mjs` go to `scripts/arch/` (the layer gate does not use the last two; the bundled tests do). Put `hooks/limits-gate.sh` in the hook folder for the same reason, and add `eslint` and `typescript-eslint` if you run `limits.test.ts`; or leave that file and the last test in `other-table.test.ts` out.
    - Add `/arch-graph.md` to `.gitignore` (the generated graph is not committed).
    - `dependency-cruiser.cjs` goes to `.dependency-cruiser.cjs`.
    - `tests/*` goes to `tests/arch/`.
@@ -236,6 +293,9 @@ The message names the rule and the import.
 | `unmapped-module` | A new top-level folder or file. Adding it to the table is the owner's decision; propose a layer and ask. |
 | `module-loop` | Your new import closes a loop, or adds an edge inside an existing one (even if your change shrinks it elsewhere). The message prints the shortest chain that closes the loop, with one example import per hop, each marked new or already baselined. Extract the shared piece down a layer, or ask. |
 | `baseline missing` / `baseline grown` | Never regenerate a baseline to absorb a violation. If an unstaged baseline edit from someone else blocks you, leave it to its owner and ask. |
+| `file-too-long` / `function-too-long` | Put the new code in its own file or function, or move something out first. Split where the subject changes, not where the count runs out. |
+| `boundary <name>` | Put the call in a folder the message names and import that. |
+| `list grown` / `listed file renamed` / `is gone` | Never add to the list. After a rename or deletion, stage it, run `node scripts/arch/limits.mjs --update` and stage the list. |
 | `could not run` | Usually the dependencies are not installed in this worktree (`pnpm install` / `npm install`). Fix the environment; never bypass. |
 | `layer-gate machinery changed` (notice) | Not a block. Tell the owner, who must approve the commit. |
 

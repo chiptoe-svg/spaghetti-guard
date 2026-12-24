@@ -330,3 +330,41 @@ describe('measure.mjs review fixes', () => {
     expect(measure(cruise({ ...plain('src', 2), 'src/App.vue': [] }), ['src']).out).toContain('.vue/.svelte files not measured: 1');
   });
 });
+
+describe('measure.mjs says whether the limits check fits (v1.9)', () => {
+  const body = (n: number) => 'export const a = 1;\n\n'.repeat(n); // blank lines do not count
+  const files = (list: Record<string, string>) => (d: string) => {
+    for (const [f, c] of Object.entries(list)) {
+      mkdirSync(path.dirname(path.join(d, f)), { recursive: true });
+      writeFileSync(path.join(d, f), c);
+    }
+  };
+  it('names the files over 500 lines, largest first, and suggests size limits without changing the pick', () => {
+    const g = cruise({ 'src/a.ts': [], 'src/b.ts': [], 'src/c.ts': [] });
+    const setup = files({ 'src/a.ts': body(501), 'src/b.ts': body(900), 'src/c.ts': body(500) });
+    const j = measure(g, ['--json', 'src'], setup).json();
+    expect(j.pick.pick).toBe('none');
+    expect(j.limits.over).toBe(2);
+    expect(j.limits.largest.slice(0, 2)).toEqual([{ file: 'src/b.ts', lines: 900 }, { file: 'src/a.ts', lines: 501 }]);
+    expect(j.limits.suggest).toEqual(['size limits']);
+    expect(measure(g, ['src'], setup).out).toMatch(/^also: size limits — 2 files over 500 lines/m);
+  });
+  it('suggests a boundary when a database package is imported in several folders, types left out', () => {
+    const db = { module: 'pg', resolved: 'node_modules/pg/index.js', dependencyTypes: ['npm', 'import'] };
+    const type = { ...db, dependencyTypes: ['npm', 'type-only', 'import'] };
+    const g = cruise({ 'src/a/x.ts': [], 'src/b/y.ts': [], 'src/c/z.ts': [], 'src/d/t.ts': [] });
+    g.modules.forEach((m, i) => m.dependencies.push(i < 3 ? db : type));
+    const setup = files({ 'src/a/x.ts': "fetch('/x'); process.env.A;\n", 'src/b/y.ts': 'process.env.B;\n', 'src/c/z.ts': '\n', 'src/d/t.ts': '\n' });
+    const j = measure(g, ['--json', 'src'], setup).json();
+    expect(j.limits.spread.databases).toEqual([{ package: 'pg', files: 3, folders: 3 }]);
+    expect(j.limits.spread.env).toEqual({ files: 2, folders: 2 });
+    expect(j.limits.spread.fetch).toEqual({ files: 1, folders: 1 });
+    expect(j.limits.suggest).toEqual(['package boundaries']);
+  });
+  it('says nothing is needed on a small tidy repo, and that sizes were not read when the files are absent', () => {
+    const g = cruise({ 'src/a.ts': [] });
+    expect(measure(g, ['src'], files({ 'src/a.ts': body(3) })).out).toMatch(/^also: nothing/m);
+    const gone = measure(g, ['--json', 'src']).json();
+    expect(gone.limits.over).toBeNull();
+  });
+});

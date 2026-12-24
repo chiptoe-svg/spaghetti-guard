@@ -1,0 +1,16 @@
+{
+  "folders": ["src"],
+  "ignore": [],
+  "maxFileLines": 500,
+  "maxFunctionLines": 100,
+  "boundaries": [
+    { "name": "database", "packages": ["pg", "better-sqlite3"], "only": ["src/db"], "why": "One place to change a query, a schema or the driver." },
+    { "name": "network", "globals": ["fetch"], "packages": ["axios"], "only": ["src/api"], "why": "One place for retries, errors and keys." },
+    { "name": "settings", "env": true, "only": ["src/config.ts"], "why": "One list of the settings the app needs." }
+  ],
+  "places": {
+    "src/db": "queries and schema",
+    "src/api": "calls to outside services",
+    "src/config.ts": "settings read from the environment"
+  }
+}

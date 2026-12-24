@@ -25,6 +25,16 @@ The full guard below earns its keep in a single-package app with real layers (da
 | Python with layers or a folder loop | import-linter's layer and loop contracts, with today's violations grandfathered |
 | Single-package TS/JS with real layers | The full guard below |
 
+## Files that only grow, and access from everywhere
+
+The mess in many AI-written apps is not the imports. It is files that only ever get longer, and database, network and settings access scattered through all of them. A second, lighter check covers that, on any TypeScript or JavaScript layout:
+
+- **Size limits** for files and functions. Those already over may not grow.
+- **Package boundaries:** only `src/db` may import the database package, for example.
+- **A "where things go" section** for CLAUDE.md, so an agent knows the rules before it writes.
+
+It keeps a list of today's violations that may only shrink, like the full guard. The measuring step says whether a repo needs it. [docs/ROADMAP.md](docs/ROADMAP.md) covers what may come next.
+
 ## What the full guard does (spaghetti between files)
 
 1. **Puts the code in floors, like a building.** For example: 0 basic types and rules, 1 database, 2 outside services, 3 features, 4 screens. Code may use its own floor or the floors below, never a floor above. Separate areas also may not depend on each other in a circle, where A needs B and B needs A. You decide the floors once, in one table.
@@ -76,7 +86,7 @@ Because these are judgment calls, turn them on as **warnings** at first, and tun
 - **ESLint bulk suppressions** (built into recent ESLint 9 releases: `eslint --suppress-rule complexity`) record today's count of violations per rule per file in `eslint-suppressions.json`. A file whose count goes up fails, and entries that are no longer needed fail until pruned.
 - **eslint-seatbelt** does the same with a line-per-entry file that merges more easily, and freezes the counts in CI.
 
-Both count per file, not per function, so a new complex function can hide behind an old one that was fixed in the same file. Neither checks whether the list itself was edited to grow. This skill does not set these up.
+Both count per file, not per function, so a new complex function can hide behind an old one that was fixed in the same file. Neither checks whether the list itself was edited to grow. For length, this skill has its own check (above), because a file already on ESLint's list can keep growing. It does not set up the other rules.
 
 ## Related tools (spaghetti between files)
 

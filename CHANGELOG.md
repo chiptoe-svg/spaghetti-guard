@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.9 (unreleased, in trial)
+
+From issue #4, suggestions 1, 2 and 6. No change to the layer checker or its hooks.
+
+- `reference/limits.mjs` with `hooks/limits-gate.sh` and a starter `limits.config.json`: size limits for files and functions, and package, global and `process.env` boundaries, with a list that may only shrink. Works without a layer table. ESLint's stock rules detect; its bulk suppressions were tried and not used (a listed file can keep growing, the list can be regenerated, a rename drops the entry).
+- `limits.mjs --guide` writes a "Where things go" section for CLAUDE.md or AGENTS.md from the settings and the layer table; a stale section blocks the commit.
+- `measure.mjs` reports the largest files and how far database packages, `fetch` and `process.env` are spread, and adds an `also:` line saying whether the limits check fits. The pick itself is unchanged.
+- `docs/ROADMAP.md`: all seven suggestions with pros, cons and challenges.
+- Not yet done: the independent review that a release needs, and trials in other repos.
+
 ## v1.8 (2026-12-24)
 
 The repo is self-contained. No change to the checker, the hooks or the measure script.

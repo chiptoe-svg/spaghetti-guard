@@ -29,9 +29,11 @@ v1.8 made the repo self-contained: `npm test` runs `dev/test.mjs`, which builds 
 
 ## Backlog, in order
 
+The work from issue #4 has its own page: [ROADMAP.md](ROADMAP.md). Before v1.9 is tagged: results from the trial repos, then the independent review. The rest:
+
 1. **Prefix modules for flat repos,** only on a real request: unmatched files must still fail, prefixes may not overlap, no catch-all.
 2. **Maybe:** a `no-circular` rule inside the shrink-only baseline, after testing that dependency-cruiser reports cycle entries stably from run to run.
-3. **Possible sibling skills (not this repo):** a self-trimming project state file (summary / recent history / next session, kept under 12 KB by a hook) and an ESLint "no worse than today" ratchet (bulk suppressions plus a staged-file pre-commit step). Both exist in the first repo.
+3. **Possible sibling skills (not this repo):** a self-trimming project state file (summary / recent history / next session, kept under 12 KB by a hook), and an ESLint "no worse than today" ratchet for its other rules (size is covered by `limits.mjs`). Both exist in the first repo.
 
 ## Useful facts found along the way
 
