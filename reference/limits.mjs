@@ -243,11 +243,10 @@ const fixedTemplate = (field, src) => `[${field}.type="TemplateLiteral"][${field
 
 /** Stock ESLint rules for the settings. Boundary messages start with `boundary <name>`. */
 function eslintRules(c) {
-  const count = { skipBlankLines: true, skipComments: true, IIFEs: true };
-  const { IIFEs, ...countFile } = count; // only the function rule knows IIFEs
+  const count = { skipBlankLines: true, skipComments: true };
   const rules = {};
-  if (c.maxFileLines) rules['max-lines'] = ['error', { max: c.maxFileLines, ...countFile }];
-  if (c.maxFunctionLines) rules['max-lines-per-function'] = ['error', { max: c.maxFunctionLines, ...count }];
+  if (c.maxFileLines) rules['max-lines'] = ['error', { max: c.maxFileLines, ...count }];
+  if (c.maxFunctionLines) rules['max-lines-per-function'] = ['error', { max: c.maxFunctionLines, ...count, IIFEs: true }];
   const syntax = [];
   // Not violations: where functions and template text sit, for withoutTemplateText below.
   if (c.maxFunctionLines) syntax.push({ selector: ':function', message: SPAN }, { selector: 'TemplateElement', message: TEXT });
@@ -572,9 +571,9 @@ export function guideSection(c, layers) {
 function layerTable(src) {
   const file = 'scripts/arch/layers.cjs';
   if (!src.has(file) || !src.has('.module-cycles-baseline.json')) return null;
-  const module = { exports: {} };
-  new Function('module', 'exports', 'require', src.read([file]).get(file))(module, module.exports, createRequire(path.join(ROOT, file)));
-  return module.exports.TABLE;
+  const mod = { exports: {} }; // not `module`: Next.js lint rejects that name
+  new Function('module', 'exports', 'require', src.read([file]).get(file))(mod, mod.exports, createRequire(path.join(ROOT, file)));
+  return mod.exports.TABLE;
 }
 
 const isGuide = (f) => ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md'].includes(path.posix.basename(f)) && !f.split('/').includes('node_modules');
