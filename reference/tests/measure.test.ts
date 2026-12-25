@@ -33,7 +33,7 @@ function measure(graph: object | null, args: string[], setup?: (dir: string) => 
   setup?.(dir);
   const from = path.join(dir, 'graph.json');
   if (graph) writeFileSync(from, JSON.stringify(graph));
-  const r = spawnSync('node', [SCRIPT, ...(graph ? ['--from', from] : []), ...args], { cwd: dir, encoding: 'utf8' });
+  const r = spawnSync('node', [SCRIPT, ...(graph ? ['--from', from] : []), ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } }); // no global packages
   const out = `${r.stdout}${r.stderr}`;
   return { code: r.status, out, json: () => JSON.parse(r.stdout) };
 }
@@ -328,5 +328,133 @@ describe('measure.mjs review fixes', () => {
     const j = measure(cruise({ ...plain('src', 2), 'src/App.vue': [], 'src/x.svelte': [] }), ['--json', 'src']).json();
     expect(j.skippedComponentFiles).toBe(2);
     expect(measure(cruise({ ...plain('src', 2), 'src/App.vue': [] }), ['src']).out).toContain('.vue/.svelte files not measured: 1');
+  });
+});
+
+describe('measure.mjs reports the mess that is not in the imports (v1.9)', () => {
+  const body = (n: number) => 'export const a = 1;\n\n'.repeat(n); // blank lines do not count
+  const files = (list: Record<string, string>) => (d: string) => {
+    for (const [f, c] of Object.entries(list)) {
+      mkdirSync(path.dirname(path.join(d, f)), { recursive: true });
+      writeFileSync(path.join(d, f), c);
+    }
+  };
+  it('names the files over 500 lines, largest first, and suggests size limits without changing the pick', () => {
+    const g = cruise({ 'src/a.ts': [], 'src/b.ts': [], 'src/c.ts': [] });
+    const setup = files({ 'src/a.ts': body(501), 'src/b.ts': body(900), 'src/c.ts': body(500) });
+    const j = measure(g, ['--json', 'src'], setup).json();
+    expect(j.pick.pick).toBe('none');
+    expect(j.limits.over).toBe(2);
+    expect(j.limits.largest.slice(0, 2)).toEqual([{ file: 'src/b.ts', lines: 900 }, { file: 'src/a.ts', lines: 501 }]);
+    expect(j.limits.suggest).toEqual(['split']);
+    expect(measure(g, ['src'], setup).out).toMatch(/^also: long files — 2 over 500 lines; splitting\.md/m);
+  });
+  it('suggests a boundary when a database package is imported in several folders, types left out', () => {
+    const db = { module: 'pg', resolved: 'node_modules/pg/index.js', dependencyTypes: ['npm', 'import'] };
+    const type = { ...db, dependencyTypes: ['npm', 'type-only', 'import'] };
+    const g = cruise({ 'src/a/x.ts': [], 'src/b/y.ts': [], 'src/c/z.ts': [], 'src/d/t.ts': [] });
+    g.modules.forEach((m, i) => m.dependencies.push(i < 3 ? db : type));
+    const setup = files({ 'src/a/x.ts': "fetch('/x'); process.env.A;\n", 'src/b/y.ts': 'process.env.B;\n', 'src/c/z.ts': '\n', 'src/d/t.ts': '\n' });
+    const j = measure(g, ['--json', 'src'], setup).json();
+    expect(j.limits.spread.databases).toEqual([{ package: 'pg', files: 3, folders: 3, spread: true }]);
+    expect(j.limits.spread.env).toEqual({ files: 2, folders: 2 });
+    expect(j.limits.spread.fetch).toEqual({ files: 1, folders: 1 });
+    expect(j.limits.suggest).toEqual(['one rule']);
+  });
+  it('leaves comments out, as the check does, so both name the same files', () => {
+    const g = cruise({ 'src/a.ts': [], 'src/b.ts': [] });
+    const tricky = [
+      '// one', '/* two', ' three */', 'const a = 1; // four', "const u = 'http://x/*';", 'const r = /[/*]/;', 'const t = `', '// text', '/* text', '${a /* x */}`;',
+      'const d = a / 2; /* five */', '/* six */ const e = 1;', '', '/** seven', ' */',
+    ].join('\n');
+    const setup = files({ 'src/a.ts': `${body(499)}${'// note\n'.repeat(50)}`, 'src/b.ts': tricky });
+    const l = measure(g, ['--json', 'src'], setup).json().limits;
+    expect(l.over).toBe(0);
+    expect(l.largest).toEqual([{ file: 'src/a.ts', lines: 499 }, { file: 'src/b.ts', lines: 9 }]);
+  });
+  it('reports functions over 100 lines when typescript is there, and says so instead of "nothing more"', () => {
+    const g = cruise({ 'src/a.ts': [] });
+    const text = `#!/usr/bin/env node\nexport function long() {\n${'  void 0; // x\n\n'.repeat(110)}}\nexport const page = () => \`\n${'<p>\n'.repeat(150)}\`;\n`;
+    const setup = files({ 'src/a.ts': text });
+    const withTs = (d: string) => {
+      setup(d);
+      symlinkSync(path.join(ROOT, 'node_modules'), path.join(d, 'node_modules'));
+    };
+    const l = measure(g, ['--json', 'src'], withTs).json().limits;
+    expect(l.largest).toEqual([{ file: 'src/a.ts', lines: 264 }]);
+    expect(l.functions).toEqual({ maxFunctionLines: 100, over: 1, largest: [{ file: 'src/a.ts', line: 2, name: 'long', lines: 112 }] });
+    expect(l.suggest).toEqual([]);
+    const out = measure(g, ['src'], withTs).out;
+    expect(out).toMatch(/^functions over 100 lines of code: 1; largest:\n {2}src\/a\.ts:2 long: 112$/m);
+    expect(out).toMatch(/^also: nothing pressing.*1 function over 100 lines/m);
+    expect(measure(g, ['src'], setup).out).toMatch(/^function sizes: not read \(typescript is not installed here\)$/m);
+  });
+  it('on a mostly Python repo, says that Python was not looked at, and leaves minified files out', () => {
+    const g = cruise({ 'app/static/lib.min.js': [], 'app/x.js': [] });
+    const setup = files({ 'app/static/lib.min.js': 'x\n', 'app/x.js': 'x\n', 'app/a.py': '', 'app/b.py': '', 'app/c.py': '' });
+    const r = measure(g, ['app'], setup).out;
+    expect(r).toMatch(/^TS\/JS files: 1;/m);
+    expect(r).toMatch(/^also: not measured — this repo is mostly Python \(3 files\)/m);
+    expect(r).not.toMatch(/also: nothing/);
+  });
+  it('a database package used only under one folder is already contained', () => {
+    const db = { module: 'pg', resolved: 'node_modules/pg/index.js', dependencyTypes: ['npm', 'import'] };
+    const names = ['src/db/i.ts', 'src/db/migrations/1.ts', 'src/a/a.ts', 'src/b/b.ts', 'src/c/c.ts'];
+    const g = cruise(Object.fromEntries(names.map((n) => [n, []])));
+    g.modules.slice(0, 2).forEach((m) => m.dependencies.push(db));
+    const setup = files(Object.fromEntries(names.map((n) => [n, '\n'])));
+    expect(measure(g, ['--json', 'src'], setup).json().limits.suggest).toEqual([]);
+    g.modules[2]!.dependencies.push(db);
+    expect(measure(g, ['--json', 'src'], setup).json().limits.suggest).toEqual(['one rule']);
+  });
+  it('--ignore leaves paths out, so broken fixtures do not make the pick undecided', () => {
+    const g = cruise({ 'src/a.ts': [], 'src/fixtures/bad.ts': [] });
+    g.modules[1]!.dependencies.push({ module: './gone', resolved: './gone', couldNotResolve: true, dependencyTypes: ['unknown'] });
+    const setup = files({ 'src/a.ts': 'x\n', 'src/fixtures/bad.ts': body(600) });
+    expect(measure(g, ['--json', 'src'], setup).json().pick.pick).toBe('undecided');
+    for (const p of ['src/fixtures', 'src/fixtures/']) {
+      const j = measure(g, ['--json', '--ignore', p, 'src'], setup).json();
+      expect(j.pick.pick).toBe('none');
+      expect(j.files).toBe(1);
+      expect(j.limits.over).toBe(0);
+    }
+    expect(measure(g, ['src', '--ignore'], setup).code).toBe(2);
+  });
+  it('says how many of the recent commits touched each long file', () => {
+    const g = cruise({ 'src/a.ts': [], 'src/b.ts': [] });
+    const setup = (d: string) => {
+      const git = (...a: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: d });
+      git('init', '-q');
+      for (const n of [600, 601, 602]) {
+        files(n === 600 ? { 'src/a.ts': body(n), 'src/b.ts': body(700) } : { 'src/a.ts': body(n) })(d);
+        git('add', 'src');
+        git('commit', '-q', '-m', 'x');
+      }
+    };
+    const l = measure(g, ['--json', 'src'], setup).json().limits;
+    expect(l.commits).toBe(3);
+    expect(l.largest).toEqual([{ file: 'src/b.ts', lines: 700, changes: 1 }, { file: 'src/a.ts', lines: 602, changes: 3 }]);
+    expect(measure(g, ['src'], setup).out).toMatch(/^ {2}src\/a\.ts: 602 lines, changed in 3 of the last 3 commits$/m);
+  });
+  it('says that the fetch and process.env counts decide nothing', () => {
+    expect(measure(cruise({ 'src/a.ts': [] }), ['src'], files({ 'src/a.ts': '\n' })).out).toMatch(/\(a text search, for information: not used for "also:"\)$/m);
+  });
+  it('on a flat repo, judges spread by files and does not quote folders', () => {
+    const db = { module: 'pg', resolved: 'node_modules/pg/index.js', dependencyTypes: ['npm', 'import'] };
+    const g = cruise({ 'src/a.ts': [], 'src/b.ts': [], 'src/c.ts': [], 'src/d.ts': [] });
+    const setup = files({ 'src/a.ts': 'process.env.A;\n', 'src/b.ts': '\n', 'src/c.ts': '\n', 'src/d.ts': '\n' });
+    g.modules.slice(0, 2).forEach((m) => m.dependencies.push(db));
+    expect(measure(g, ['--json', 'src'], setup).json().limits.suggest).toEqual([]);
+    g.modules[2]!.dependencies.push(db);
+    const out = measure(g, ['src'], setup).out;
+    expect(out).toMatch(/^database package pg: imported by 3 files$/m);
+    expect(out).toMatch(/process\.env: 1 file \(a text search/m);
+    expect(out).toMatch(/^also: database access — pg in 3 files; "One rule"/m);
+  });
+  it('says nothing is needed on a small tidy repo, and that sizes were not read when the files are absent', () => {
+    const g = cruise({ 'src/a.ts': [] });
+    expect(measure(g, ['src'], files({ 'src/a.ts': body(3) })).out).toMatch(/^also: nothing/m);
+    const gone = measure(g, ['--json', 'src']).json();
+    expect(gone.limits.over).toBeNull();
   });
 });
