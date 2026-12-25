@@ -59,7 +59,7 @@ const MAX_FUNCTION_LINES = 100; // likewise
 const RECENT_COMMITS = 500; // enough to rank files in a busy repo
 const SPREAD_FILES = 3; // on a flat repo: a database package in this many files is spread (judgment)
 const EDGES_SHOWN = 12; // per folder loop in the text report; --json has all
-const SKIP_DIRS = new Set(['node_modules', 'venv', '__pycache__', 'dist', 'build']);
+const SKIP_DIRS = new Set(['node_modules', 'site-packages', 'venv', '__pycache__', 'dist', 'build']);
 // A valid npm package name (validate-npm-package-name), for telling a package subpath from an alias.
 const NPM_NAME = /^(?:@[a-z0-9-*~][a-z0-9-*._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
 
@@ -172,7 +172,7 @@ function filesUnder(dir, wanted, ignored = () => false) {
     const f = path.posix.join(dir, e.name);
     if (ignored(f)) continue;
     if (e.isDirectory()) {
-      if (!e.name.startsWith('.') && !SKIP_DIRS.has(e.name) && !existsSync(path.join(f, 'pyvenv.cfg'))) out.push(...filesUnder(f, wanted, ignored));
+      if (!e.name.startsWith('.') && !SKIP_DIRS.has(e.name) && !['pyvenv.cfg', 'conda-meta'].some((x) => existsSync(path.join(f, x)))) out.push(...filesUnder(f, wanted, ignored));
     } else if (e.isFile() && wanted.test(e.name)) out.push(f);
   }
   return out;
@@ -182,32 +182,81 @@ function filesUnder(dir, wanted, ignored = () => false) {
 function readPythonFiles(files, folders) {
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'measure_python.py');
   if (!existsSync(script)) throw new Fail('measure_python.py is missing next to measure.mjs; copy both');
+  let failed = 'python3 was not found';
   for (const cmd of ['python3', 'python']) {
     const r = spawnSync(cmd, ['-I', script], { encoding: 'utf8', input: JSON.stringify({ files, folders }), maxBuffer: 1 << 30 });
     if (r.error?.code === 'ENOENT') continue;
-    if (r.status !== 0) throw new Fail(`could not read the Python files (${cmd}): ${(r.stderr || r.error?.message || '').trim().split('\n').slice(-3).join('\n')}`);
-    return JSON.parse(r.stdout);
+    if (r.status === 0 && r.stdout.startsWith('{')) return JSON.parse(r.stdout);
+    failed = `${cmd} failed: ${(r.stderr || r.error?.message || 'no output').trim().split('\n').slice(-3).join('\n')}`;
   }
-  throw new Fail('python3 was not found, so the Python files were not measured');
+  throw new Fail(`${failed}, so the Python files were not measured (Python 3.8 or later is needed)`);
+}
+
+/**
+ * Loops between neighbours: at every level, the files and folders directly in one folder. This
+ * is what import-linter's `acyclic_siblings` contract checks. A circle through a package's own
+ * __init__.py is not one of these.
+ */
+function siblingLoops(modules, files) {
+  const code = new Set(files);
+  const levels = new Map(); // folder -> "a\0b" -> { from, to, imports, typeOnly }
+  for (const m of modules) {
+    if (!code.has(m.source)) continue;
+    const a = m.source.split('/');
+    for (const to of new Set(m.dependencies.filter((d) => code.has(d.resolved)).map((d) => d.resolved))) {
+      const b = to.split('/');
+      let n = 0;
+      while (n < a.length - 1 && n < b.length - 1 && a[n] === b[n]) n++;
+      if (a[n] === b[n] || a[n] === '__init__.py' || b[n] === '__init__.py') continue;
+      const typeOnly = m.dependencies.filter((d) => d.resolved === to).every((d) => d.dependencyTypes.includes('type-only'));
+      const level = a.slice(0, n).join('/');
+      const [from, dest] = [a, b].map((x) => x.slice(0, n + 1).join('/'));
+      if (!levels.has(level)) levels.set(level, new Map());
+      const edges = levels.get(level);
+      const k = `${from}\0${dest}`;
+      if (!edges.has(k)) edges.set(k, { from, to: dest, imports: 0, typeOnly: 0 });
+      edges.get(k).imports++;
+      if (typeOnly) edges.get(k).typeOnly++;
+    }
+  }
+  const out = [];
+  for (const [, map] of [...levels].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const edges = [...map.values()].filter((e) => e.imports > e.typeOnly);
+    const nodes = [...new Set(edges.flatMap((e) => [e.from, e.to]))].sort();
+    for (const members of components(nodes, adjacencyOf(edges.map((e) => [e.from, e.to])))) {
+      const inLoop = new Set(members);
+      out.push({ folders: members, edges: edges.filter((e) => inLoop.has(e.from) && inLoop.has(e.to)) });
+    }
+  }
+  return out;
 }
 
 /** Everything about the Python files in `folders`, in the same shape as the TS/JS part. */
 function measurePython(files, folders, opts) {
   const got = readPythonFiles(files, folders);
   const m = measureGraph(got, folders, { ...opts, lang: PYTHON, read: (f) => ({ lines: got.files[f].lines, functions: got.files[f].functions.map((x) => ({ file: f, ...x })) }) });
-  const broken = files.filter((f) => got.files[f].error && !PY_TEST.test(f));
-  return { language: PYTHON.name, ...m, unparsed: { version: got.version, count: broken.length, examples: broken.slice(0, 3) }, pick: pickPython(m) };
+  const measured = got.modules.map((x) => x.source).filter((f) => !opts.ignored(f) && !PY_GENERATED.test(f) && (opts.withTests || !PY_TEST.test(f)));
+  m.folderLoops = siblingLoops(got.modules, measured);
+  const broken = measured.filter((f) => got.files[f].error);
+  const unparsed = { version: got.version, count: broken.length, examples: broken.slice(0, 3) };
+  return { language: PYTHON.name, ...m, unparsed, pick: pickPython(m, unparsed) };
 }
 
 /** The Python rows of the table in SKILL.md. */
-function pickPython(m) {
+function pickPython(m, unparsed) {
   const loops = m.folderLoops.length;
   const circles = m.fileCycles.withoutTypeOnly.count;
-  if (m.unresolved.local.count > 0) {
-    return { pick: 'undecided', row: 'not measured', reason: `${m.unresolved.local.count} local imports could not be found, so circles may be missing; give every source folder (the ones above each package too) and measure again` };
+  if (loops > 0) {
+    const members = m.folderLoops.flatMap((l) => l.folders);
+    const hidden = members.filter((f) => !f.endsWith('.py') && !existsSync(path.join(f, '__init__.py')));
+    const unseen = hidden.length > 0 ? `. It skips folders without an __init__.py: ${hidden.join(', ')}` : '';
+    return { pick: 'import-linter', row: 'Python with a loop', reason: `${plural(loops, 'loop')} between neighbours in a package: break ${loops === 1 ? 'it' : 'them'} first (cleanup.md); "Python: import-linter" in SKILL.md can keep them out after that${unseen}` };
   }
-  if (loops > 0 || circles > 0) {
-    return { pick: 'import-linter', row: 'Python with a loop', reason: `${loops} loop(s) between top-level packages and ${circles} circle(s) between files: see "Python: import-linter" in SKILL.md; try breaking them first (cleanup.md)` };
+  if (unparsed.count > 0) {
+    return { pick: 'undecided', row: 'not measured', reason: `no loop seen, but the imports of ${plural(unparsed.count, 'file')} could not be read, so one may be missing` };
+  }
+  if (circles > 0) {
+    return { pick: 'none', row: 'Python without a loop', reason: `the only circles go through a package's own __init__.py, which import-linter does not check. Most are harmless; if one breaks a start-up, import from the file itself instead of from the package` };
   }
   return { pick: 'none', row: 'Python without a loop', reason: 'no import loop. import-linter still fits if the owner can name layers that must hold' };
 }
@@ -721,6 +770,7 @@ function text(r) {
   if (r.python) lines.push('== TypeScript/JavaScript ==');
   lines.push(...partText(r, r));
   if (r.python) lines.push('', '== Python ==', ...(r.python.failed ? [`not measured: ${r.python.failed}`] : partText(r.python, r)));
+  if (r.javascriptFailed) lines.push(`TypeScript/JavaScript: not measured: ${r.javascriptFailed.split('\n').join(' ')}`);
   if (r.pythonOutside > 0) lines.push(`${plural(r.pythonOutside, 'Python file')} outside the given folders: not measured; add their folder to include them`);
   lines.push(HAND_CHECK);
   return `${lines.join('\n')}\n`;
@@ -736,7 +786,7 @@ function partText(r, whole) {
   if (r.unparsed?.count > 0) lines.push(`files that could not be parsed by Python ${r.unparsed.version} (lines counted roughly, imports not read): ${r.unparsed.count}, e.g. ${r.unparsed.examples.join(', ')}`);
   lines.push(`test files left out: ${r.testFilesLeftOut}${r.testFilesLeftOut > 0 ? ' (the gate does not check them; --with-tests counts them)' : ''}`);
   if (r.skippedComponentFiles > 0) lines.push(`.vue/.svelte files not measured: ${r.skippedComponentFiles}`);
-  lines.push(`local imports that could not be resolved: ${r.unresolved.local.count}${r.unresolved.packages > 0 ? ` (plus ${r.unresolved.packages} package subpath(s), left out)` : ''}`);
+  lines.push(`local imports ${python ? 'whose file is not among those measured (left out, compiled, or made at build time)' : 'that could not be resolved'}: ${r.unresolved.local.count}${r.unresolved.packages > 0 ? ` (plus ${r.unresolved.packages} package subpath(s), left out)` : ''}`);
   for (const e of r.unresolved.local.examples) lines.push(`  ${e}`);
   lines.push(`folders that hold code: ${r.codeFolders} (${r.topFolders} top-level)`);
   for (const g of r.grouping) lines.push(`  ${g.folder} grouped by the folders under ${g.groupedBy} (all its code sits there)`);
@@ -748,10 +798,13 @@ function partText(r, whole) {
   };
   circles('(type-only imports included)', r.fileCycles.all);
   circles('(type-only imports left out)', r.fileCycles.withoutTypeOnly);
-  lines.push(
-    `loops between top-level folders: ${r.folderLoops.length} — a pre-table estimate, grouped by the first folder ` +
-      'under each source folder; a gate with a layer table groups modules differently and will report different loops',
-  );
+  if (python) lines.push(`loops between neighbours (files and folders side by side, at any level; type-only imports left out): ${r.folderLoops.length}`);
+  else {
+    lines.push(
+      `loops between top-level folders: ${r.folderLoops.length} — a pre-table estimate, grouped by the first folder ` +
+        'under each source folder; a gate with a layer table groups modules differently and will report different loops',
+    );
+  }
   for (const loop of r.folderLoops) {
     lines.push(`  loop of ${loop.folders.length}: ${loop.folders.join(', ')}`);
     const byWeight = [...loop.edges].sort((a, b) => b.imports - a.imports);
@@ -783,24 +836,29 @@ function main(argv) {
   };
   const allPython = filesUnder('.', PYTHON.code, ignored);
   const inside = allPython.filter((f) => rootOf(f, opts.folders) !== null);
-  const hasJs = opts.from !== null || opts.folders.some((f) => filesUnder(f, CODE, ignored).length > 0);
+  const hasJs = opts.from !== null || opts.folders.some((f) => filesUnder(f, CODE, ignored).some((x) => !JS.leaveOut.test(x)));
   const how = { withTests: opts.withTests, ignored };
-  let part;
-  let python = null;
-  if (hasJs || inside.length === 0) {
+  const measureJs = () => {
     const json = opts.from ? parseGraph(readFrom(opts.from), opts.from) : cruise(opts.folders, opts.tsConfig);
     const ws = workspaces();
     const m = measureGraph(json, opts.folders, how);
-    part = { language: JS.name, ...m, workspaces: ws, pick: pick(m, ws) };
-    if (inside.length > 0) {
-      try {
-        python = measurePython(inside, opts.folders, how);
-      } catch (e) {
-        if (!(e instanceof Fail)) throw e;
-        python = { failed: e.message }; // the TS/JS part still stands
-      }
+    return { language: JS.name, ...m, workspaces: ws, pick: pick(m, ws) };
+  };
+  const attempt = (f) => {
+    try {
+      return f();
+    } catch (e) {
+      if (!(e instanceof Fail)) throw e;
+      return { failed: e.message };
     }
-  } else part = measurePython(inside, opts.folders, how);
+  };
+  // One language that cannot be measured does not take the other one down with it.
+  const js = hasJs || inside.length === 0 ? attempt(measureJs) : null;
+  const py = inside.length > 0 ? attempt(() => measurePython(inside, opts.folders, how)) : null;
+  const jsStands = js && !js.failed;
+  if (!jsStands && (!py || py.failed)) throw new Fail([js?.failed, py?.failed].filter(Boolean).join('\n'));
+  const part = jsStands ? js : py;
+  const python = jsStands ? py : null;
   const report = {
     sourceFolders: opts.folders,
     ignoredNothing: opts.ignore.filter((p) => !hit.has(p)),
@@ -808,6 +866,7 @@ function main(argv) {
     pythonFiles: allPython.length,
     pythonOutside: allPython.length - inside.length,
     python,
+    ...(js?.failed ? { javascriptFailed: js.failed } : {}),
     handCheck: HAND_CHECK,
   };
   process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : text(report));

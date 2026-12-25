@@ -12,11 +12,26 @@ import io
 import json
 import os
 import sys
+import threading
 import tokenize
 
 SKIP = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING, tokenize.ENDMARKER}
 FSTRING_TEXT = {getattr(tokenize, n) for n in ("FSTRING_MIDDLE", "TSTRING_MIDDLE") if hasattr(tokenize, n)}
-STDLIB = set(getattr(sys, "stdlib_module_names", ())) or set(sys.builtin_module_names)
+
+
+def standard_names():
+    """Names of the standard library; read from its folder before Python 3.10."""
+    if hasattr(sys, "stdlib_module_names"):
+        return set(sys.stdlib_module_names)
+    home = os.path.dirname(os.__file__)
+    found = set(sys.builtin_module_names)
+    for folder in (home, os.path.join(home, "lib-dynload")):
+        if os.path.isdir(folder):
+            found.update(n.split(".")[0] for n in os.listdir(folder) if n != "site-packages")
+    return found
+
+
+STDLIB = standard_names()
 DEF = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
@@ -31,7 +46,7 @@ def docs(tree):
 
 def code_lines(text, tree):
     """(lines that hold code, those of them that are only the inside of a string)."""
-    source = text.splitlines()
+    source = text.split("\n")  # not splitlines(): a form feed does not end a line for Python
     filled = {i for i, line in enumerate(source, 1) if line.strip()}
     code, inside = set(), set()
     for tok in tokenize.generate_tokens(io.StringIO(text).readline):
@@ -48,17 +63,16 @@ def code_lines(text, tree):
 
 def functions(tree, code, inside):
     out = []
-
-    def visit(node, prefix):
+    todo = [(tree, "")]  # a list, not recursion: generated code can be nested very deep
+    while todo:
+        node, prefix = todo.pop()
         for child in ast.iter_child_nodes(node):
             if isinstance(child, DEF):
                 span = range(child.lineno, child.end_lineno + 1)
                 out.append({"name": prefix + child.name, "line": child.lineno, "lines": sum(1 for n in span if n in code and n not in inside)})
             named = isinstance(child, DEF + (ast.ClassDef,))
-            visit(child, prefix + child.name + "." if named else prefix)
-
-    visit(tree, "")
-    return out
+            todo.append((child, prefix + child.name + "." if named else prefix))
+    return sorted(out, key=lambda f: f["line"])
 
 
 class Modules:
@@ -66,29 +80,45 @@ class Modules:
 
     def __init__(self, files, folders):
         self.files = set(files)
+        self.dirs = set()
+        for f in files:
+            d = os.path.dirname(f)
+            while d and d not in self.dirs:
+                self.dirs.add(d)
+                d = os.path.dirname(d)
+        self.packages = {}  # folder -> has an __init__.py on disk
+        self.known_roots = {}
         self.shared = [""]
         for f in ["src"] + [f for f in folders if f != "."]:
-            if not os.path.exists(os.path.join(f, "__init__.py")):
+            if not self.is_package(f):
                 self.shared.append(f)
             self.shared.append(os.path.dirname(f))
 
+    def is_package(self, folder):
+        if folder not in self.packages:
+            self.packages[folder] = os.path.exists(os.path.join(folder, "__init__.py"))
+        return self.packages[folder]
+
     def file_of(self, parts, root):
         base = "/".join(([root] if root else []) + parts)
-        for f in (base + ".py", (base + "/" if base else "") + "__init__.py"):
+        for f in ((base + "/" if base else "") + "__init__.py", base + ".py"):
             if f in self.files:
                 return f
         return None
 
     def is_folder(self, parts, root):
         base = "/".join(([root] if root else []) + parts)
-        return any(f.startswith(base + "/") for f in self.files)
+        return not base or base in self.dirs
 
     def roots(self, file):
         """Folders an absolute import in `file` may start from: the one above its package first."""
-        top = os.path.dirname(file)
-        while top and os.path.exists(os.path.join(top, "__init__.py")):
-            top = os.path.dirname(top)
-        return list(dict.fromkeys([top] + self.shared))
+        folder = os.path.dirname(file)
+        if folder not in self.known_roots:
+            top = folder
+            while top and self.is_package(top):
+                top = os.path.dirname(top)
+            self.known_roots[folder] = list(dict.fromkeys([top] + self.shared))
+        return self.known_roots[folder]
 
     def targets(self, parts, names, root):
         """Files that `from parts import names` loads from, or None when `parts` is not local."""
@@ -109,23 +139,16 @@ class Modules:
 
 def imports(tree):
     """(node, only for type checking) for every import, wherever it stands."""
-
-    def visit(node, typing):
+    todo = [(tree, False)]
+    while todo:
+        node, typing = todo.pop()
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             yield node, typing
-            return
-        if isinstance(node, ast.If):
-            test = node.test
-            if getattr(test, "id", getattr(test, "attr", None)) == "TYPE_CHECKING":
-                for child in node.body:
-                    yield from visit(child, True)
-                for child in node.orelse:
-                    yield from visit(child, typing)
-                return
-        for child in ast.iter_child_nodes(node):
-            yield from visit(child, typing)
-
-    return visit(tree, False)
+            continue
+        guard = set()
+        if isinstance(node, ast.If) and getattr(node.test, "id", getattr(node.test, "attr", None)) == "TYPE_CHECKING":
+            guard = {id(child) for child in node.body}
+        todo.extend((child, typing or id(child) in guard) for child in ast.iter_child_nodes(node))
 
 
 def dependencies(file, tree, modules):
@@ -135,8 +158,15 @@ def dependencies(file, tree, modules):
         kinds = ["local", "import"] + (["type-only"] if typing else [])
         out.append({"module": spec, "resolved": target, "dependencyTypes": kinds})
 
+    def missing(spec, typing):
+        """A local file that is not among those given: ignored, compiled, or made at build time."""
+        out.append({"module": spec, "resolved": spec, "dependencyTypes": ["unknown"] + (["type-only"] if typing else []), "couldNotResolve": True})
+
     def absolute(parts, names, typing):
-        if parts[0] in STDLIB:  # a local file with such a name is almost never what is meant
+        # A local file with a standard name is almost never what is meant, unless it is spelled out.
+        root = modules.roots(file)[0]
+        spelled = len(parts) > 1 and modules.file_of(parts, root)
+        if parts[0] in STDLIB and not spelled:
             kind = {"coreModule": True} if parts[0] != "sqlite3" else {}
             out.append({"module": parts[0], "resolved": parts[0], "dependencyTypes": ["core"] + (["type-only"] if typing else []), **kind})
             return
@@ -146,14 +176,11 @@ def dependencies(file, tree, modules):
                 for f in found:
                     add(f, ".".join(parts), typing)
                 return
-        # `import a.b.c` where c is not a file: a missing one if a is local, else a package.
         spec = ".".join(parts)
-        local = any(modules.file_of(parts[:1], r) or modules.is_folder(parts[:1], r) for r in modules.roots(file))
-        kinds = ["unknown"] if local else ["npm", "import"]
-        dep = {"module": "./" + spec if local else spec, "resolved": spec, "dependencyTypes": kinds + (["type-only"] if typing else [])}
-        if local:
-            dep["couldNotResolve"] = True
-        out.append(dep)
+        if any(modules.file_of(parts[:1], r) for r in modules.roots(file)):
+            missing(spec, typing)
+        else:
+            out.append({"module": spec, "resolved": spec, "dependencyTypes": ["npm", "import"] + (["type-only"] if typing else [])})
 
     for node, typing in imports(tree):
         if isinstance(node, ast.Import):
@@ -164,14 +191,17 @@ def dependencies(file, tree, modules):
         if not node.level:
             absolute(node.module.split("."), names, typing)
             continue
-        base = os.path.dirname(file).split("/") if os.path.dirname(file) else []
+        spec = "." * node.level + (node.module or "")
+        folder = os.path.dirname(file)
+        base = folder.split("/") if folder else []
         up = node.level - 1
-        base = base[: len(base) - up] if up else base
-        parts = base + (node.module.split(".") if node.module else [])
-        found = modules.targets(parts, names, "") if parts else None
-        if found is None:
-            spec = "." * node.level + (node.module or "")
-            out.append({"module": spec, "resolved": spec, "dependencyTypes": ["unknown"], "couldNotResolve": True})
+        if up > len(base):
+            missing(spec, typing)
+            continue
+        parts = base[: len(base) - up] + (node.module.split(".") if node.module else [])
+        found = modules.targets(parts, names, "")
+        if not found:
+            missing(spec, typing)
             continue
         for f in found:
             add(f, "." * node.level + (node.module or ""), typing)
@@ -183,7 +213,7 @@ def main():
     modules = Modules(request["files"], request["folders"])
     graph, sizes = [], {}
     for file in request["files"]:
-        text = ""
+        text = None
         try:
             with tokenize.open(file) as f:
                 text = f.read()
@@ -191,11 +221,14 @@ def main():
             code, inside = code_lines(text, tree)
             sizes[file] = {"lines": len(code), "functions": functions(tree, code, inside)}
             deps = dependencies(file, tree, modules)
-        except (SyntaxError, ValueError, UnicodeError, RecursionError, tokenize.TokenError) as e:
-            if not text:
-                with open(file, encoding="utf-8", errors="replace") as f:
-                    text = f.read()
-            rough = sum(1 for line in text.splitlines() if line.strip() and not line.strip().startswith("#"))
+        except (SyntaxError, ValueError, RecursionError, MemoryError, OSError, tokenize.TokenError) as e:
+            if text is None:
+                try:
+                    with open(file, encoding="utf-8", errors="replace") as f:
+                        text = f.read()
+                except (OSError, ValueError):
+                    text = ""
+            rough = sum(1 for line in text.split("\n") if line.strip() and not line.strip().startswith("#"))
             sizes[file] = {"lines": rough, "functions": [], "error": type(e).__name__}
             deps = []
         graph.append({"source": file, "dependencies": deps})
@@ -203,4 +236,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Parsing deeply nested code needs a deep stack; a thread can be given one.
+    sys.setrecursionlimit(20_000)
+    try:
+        threading.stack_size(256 * 1024 * 1024)
+    except (ValueError, RuntimeError):
+        pass  # the default will do for ordinary code
+    worker = threading.Thread(target=main)
+    worker.start()
+    worker.join()

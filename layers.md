@@ -60,6 +60,7 @@ How it behaves:
    - `tests/*` goes to `tests/arch/`.
    - Add the devDependencies: exact-pinned `dependency-cruiser@18.9.1`, `typescript` (5.x; without it dependency-cruiser cruises nothing and the check says "zero modules"), and `vitest` for the bundled tests.
    - Add the script `"lint:deps": "node scripts/arch/check-deps.mjs"`.
+   - Add `scripts/arch/` to the ESLint ignores: it is a copy, not the repo's code, and shared configs such as Next.js's can reject it.
    - Exclude `tests/arch/fixtures` from the type check, the linter and the test runner (vitest: `--exclude '**/fixtures/**'`, or `test.exclude` in its config). Some fixtures are named `*.test.mts` on purpose and fail as empty suites otherwise.
 4. **Edit the `TABLE` at the top of `layers.cjs`, and nothing else in the scripts:**
    - `roots` (scanned folders or single files, each `self` or `children`);
@@ -75,7 +76,7 @@ How it behaves:
    - Run the bundled tests (`pnpm vitest run tests/arch/ --exclude '**/fixtures/**'`). The tests named `pairwise parity` and the `moduleOf`/`layerOf` parity test check your table; they must pass.
    - Most other tests use fixture repos built for a `lib/` layout and the reference table. On any other layout, expect most of `check-deps.test.ts`, `hooks.test.ts`, `module-graph.test.ts` and the fixture cases in `layer-rules.test.ts` to fail. Port their fixtures to your layout, or keep them running against the reference table (they test the gate's mechanics, not your table). Do not delete them silently: they are the gate's regression tests. `other-table.test.ts` brings its own table and a `src/` layout, so it must pass whatever your table says.
 5. **Install the hooks before anything else touches git:**
-   - Make sure `core.hooksPath` points at the repo's hook folder for every clone (`"prepare": "git config core.hooksPath .githooks || true"`).
+   - Make sure `core.hooksPath` points at the repo's hook folder for every clone (`"prepare": "git config core.hooksPath .githooks || true"`). **With `ignore-scripts=true` in `.npmrc` (or pnpm set to block scripts), `prepare` never runs and the gate is silently missing:** each clone then needs `git config core.hooksPath .githooks` once, by hand. Say so in the agent instructions. Check with `git config core.hooksPath`.
    - Copy `reference/hooks/layer-gate.sh` (the shared blocking check), `pre-merge-commit` and `pre-push` into the hook folder.
    - Insert the lines from `reference/hooks/pre-commit-snippet.sh` into the pre-commit hook, **before** any step that can `exit 0` early. They expect `staged_all=$(git diff --cached --name-only --diff-filter=ACMRD)` above them, so that deletions trigger the check.
    - If a hook already exists, add these blocks to it rather than replacing it. If there is no pre-commit hook, create one: `#!/bin/sh`, then the `staged_all=` line, then the snippet.

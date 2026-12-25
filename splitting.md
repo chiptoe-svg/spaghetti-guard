@@ -94,6 +94,6 @@ What goes wrong in Python only:
 - **A mock at the old path stops working without an error.** `mock.patch("app.old.now")` no longer reaches a function that moved and calls `now` in its new file. Point the mock at the new file, and check that the test still fails when the code is broken.
 - **A module variable that is reassigned does not follow.** `from .new_module import count` copies the value once; after `global count; count += 1` the old file still shows the first value. Leave the old name out, and have callers read `new_module.count`.
 - **Names saved outside the code:** pickles, Celery task names, Django models and entry points in `pyproject.toml` hold the module path. Search for the old path as text before moving a class or a task.
-- **Circles show up when the program starts,** not in a type check. Import every module once: the tests, or `python -c "import app.old, app.new_module"`.
+- **Circles show up when the program starts,** not in a type check. Import each one **in a process of its own**, because the first import can hide a circle from the second: `python -c "import app.old"`, then `python -c "import app.new_module"`.
 
 Tried on one group in a 637-line module: four functions out, 216 tests passing before and after. The check found the two imports the new file lacked, and named one passed-on name that `--fix` would have deleted.

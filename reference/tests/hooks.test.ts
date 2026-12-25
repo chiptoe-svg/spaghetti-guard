@@ -213,6 +213,25 @@ describe('pre-push checks what is pushed', () => {
     expect(r.code, r.out).toBe(0);
   });
 
+  it.each([['origin', 'master'], ['upstream', 'main']])('P8: the first push of a branch is compared with the main branch of its remote (%s/%s)', (name, main) => {
+    const { dir, git } = gatedRepo();
+    const remote = mkdtempSync(path.join(tmpdir(), 'remote-'));
+    sh(remote, 'git', ['init', '-q', '--bare']);
+    git('remote', 'add', name, remote);
+    expect(git('push', '-q', '--no-verify', name, `main:${main}`).code).toBe(0);
+    git('fetch', '-q', name);
+    git('checkout', '-q', '-b', 'feat');
+    writeFileSync(path.join(dir, 'lib/db/x.ts'), VIOLATION);
+    rmSync(path.join(dir, '.dependency-cruiser-known-violations.json'));
+    const { VITEST: _v, ...noVitest } = process.env;
+    spawnSync('node', ['scripts/arch/check-deps.mjs', '--update', '--init'], { cwd: dir, env: noVitest });
+    git('add', '-A');
+    git('commit', '-q', '--no-verify', '-m', 'v + laundered baseline');
+    const r = git('push', '-q', name, 'feat');
+    expect(r.out).toContain('baseline grown');
+    expect(r.code).not.toBe(0);
+  });
+
   it('P7: no upstream and no origin/main: the full check runs, the ratchet is skipped with a note', () => {
     const { dir, git } = gatedRepo();
     const remote = mkdtempSync(path.join(tmpdir(), 'remote-'));

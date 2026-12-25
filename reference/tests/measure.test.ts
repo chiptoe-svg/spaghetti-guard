@@ -577,6 +577,70 @@ describe('measure.mjs on Python (v1.9.1)', () => {
     const j = py({ 'app/a.py': 'LIMIT = 1\n\"\"\"What the limit is for.\n\nMore.\n\"\"\"\nx = \"\"\"kept\nkept\n\"\"\"\n' }, '--json', 'app').json();
     expect(j.limits.largest).toEqual([{ file: 'app/a.py', lines: 4 }]);
   });
+  it.each([
+    ['a main file above its packages', { 'app/__init__.py': '', 'app/main.py': 'from app.routers import users\n', 'app/config.py': 'x = 1\n', 'app/routers/__init__.py': '', 'app/routers/users.py': 'import app.config\n' }],
+    ['a circle only through __init__', { 'app/__init__.py': '__version__ = "1"\nfrom .a import f\n', 'app/a.py': 'from . import __version__\n' }],
+    ['an ignored folder', { 'app/a.py': 'from app.gen import x\n', 'app/gen/x.py': '' }, ['--ignore', 'app/gen']],
+    ['a file made at build time', { 'app/__init__.py': 'from ._version import v\n' }],
+    ['a compiled module', { 'app/__init__.py': '', 'app/a.py': 'try:\n    from ._speed import v\nexcept ImportError:\n    v = 1\n' }],
+    ['a folder named like an installed package', { 'alembic/env.py': 'from alembic.config import Config\n' }, [], '.'],
+    ['a package at the repo root', { '__init__.py': 'from . import nodes\n', 'nodes.py': '' }, [], '.'],
+    ['a relative import above the top', { 'app/a.py': 'from .....b import x\n', 'app/b.py': 'import app.a\n' }],
+  ])('recommends nothing for %s', (_name, list, args = [], folder = 'app') => {
+    const j = py(list as Record<string, string>, '--json', ...(args as string[]), folder as string).json();
+    expect([j.pick.pick, j.pick.reason]).toEqual(['none', expect.any(String)]);
+  });
+  it('says that import-linter does not see a circle through __init__', () => {
+    const t = py({ 'app/__init__.py': 'v = 1\nfrom .a import f\n', 'app/a.py': 'from . import v\n' }, 'app').out;
+    expect(t).toMatch(/^file-level circular imports \(type-only imports left out\): 1$/m);
+    expect(t).toMatch(/^pick: none — .*through a package's own __init__\.py/m);
+  });
+  it('says when import-linter would not see the loop, because a folder has no __init__.py', () => {
+    const t = py({ 'app/__init__.py': '', 'app/a.py': 'from app.ns.b import x\n', 'app/ns/b.py': 'import app.a\n' }, 'app').out;
+    expect(t).toMatch(/^pick: import-linter — .*skips folders without an __init__\.py: app\/ns/m);
+  });
+  it('a real circle inside a package named like a standard module is seen', () => {
+    const j = py({ 'profile/__init__.py': '', 'profile/a.py': 'from profile.b import f\n', 'profile/b.py': 'import profile.a\n' }, '--json', 'profile').json();
+    expect(j.pick.pick).toBe('import-linter');
+  });
+  it('a failure on the JavaScript side does not lose the Python part', () => {
+    const min = py({ 'app/a.py': body(501), 'app/static/x.min.js': 'x\n' }, 'app');
+    expect(min.code, min.out).toBe(0);
+    expect(min.out).toMatch(/^also: long files/m);
+    const dir = mkdtempSync(path.join(tmpdir(), 'measure-nojs-'));
+    write({ 'app/a.py': body(501), 'app/b.ts': 'x\n', 'node_modules/.bin/depcruise': '#!/bin/sh\necho broken >&2\nexit 1\n' })(dir);
+    spawnSync('chmod', ['+x', path.join(dir, 'node_modules/.bin/depcruise')]);
+    const r = spawnSync('node', [SCRIPT, 'app'], { cwd: dir, encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/^TypeScript\/JavaScript: not measured: .*broken/m);
+    expect(r.stdout).toMatch(/^also: long files/m);
+  });
+  it('a form feed does not shift the lines', () => {
+    const j = py({ 'app/a.py': `\f\n${'x = 1\n\n'.repeat(300)}`, 'app/b.py': `\n${'x = 1\n\n'.repeat(300)}` }, '--json', 'app').json();
+    expect(j.limits.largest.map((f: { lines: number }) => f.lines)).toEqual([300, 300]);
+  });
+  it('does not say "no loop" when it could not read some imports, and copes with very deep code', () => {
+    const j = py({ 'app/a.py': 'import app.b\nprint "x"\n', 'app/b.py': 'import app.a\n' }, '--json', 'app').json();
+    expect(j.pick.pick).toBe('undecided');
+    const deep = `import app.b\nx = ${Array(3000).fill('1').join(' + ')}\nif x == 0:\n    pass\n${Array.from({ length: 1100 }, (_, i) => `elif x == ${i}:\n    pass\n`).join('')}`;
+    const d = py({ 'app/a.py': deep, 'app/b.py': 'import app.a\n', 'app/worse.py': `x = ${'-'.repeat(20000)}1\n` }, '--json', 'app').json();
+    expect(d.fileCycles.all.count).toBe(1);
+    expect(d.files).toBe(3);
+  });
+  it('skips a conda environment, tries the next python when one is broken, and stays quick on many files', () => {
+    const j = py({ 'app/a.py': '', 'app/env/conda-meta/history': '', 'app/env/lib/x.py': '' }, '--json', 'app').json();
+    expect(j.files).toBe(1);
+    const dir = mkdtempSync(path.join(tmpdir(), 'measure-shim-'));
+    write({ 'app/a.py': 'x = 1\n', 'bin/python3': '#!/bin/sh\necho shim >&2\nexit 1\n', 'bin/python': '#!/bin/sh\nexec "$REAL" "$@"\n' })(dir);
+    spawnSync('chmod', ['+x', path.join(dir, 'bin/python3'), path.join(dir, 'bin/python')]);
+    const real = spawnSync('sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).stdout.trim();
+    const r = spawnSync('node', [SCRIPT, 'app'], { cwd: dir, encoding: 'utf8', env: { ...process.env, REAL: real, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` } });
+    expect(r.status, r.stderr).toBe(0);
+    const many = Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`app/p${i % 60}/m${i}.py`, `import app.p${(i + 1) % 60}.m${i}x\nimport os, json\nfrom app.p1 import m1\n`]));
+    const t = Date.now();
+    expect(py(many, 'app').code).toBe(0);
+    expect(Date.now() - t).toBeLessThan(15_000);
+  });
   it('a file that does not parse is counted roughly and named; the rest is measured', () => {
     const r = py({ 'app/old.py': `print "x"\n${body(510)}`, 'app/a.py': 'x = 1\n' }, 'app');
     expect(r.code).toBe(0);
