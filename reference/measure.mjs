@@ -8,6 +8,7 @@
 // Exit 0 with a report, 2 when it could not measure (no folders, a depcruise error, zero modules).
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 const CODE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
@@ -21,6 +22,8 @@ const DATABASES = new Set([
   'pg', 'postgres', 'mysql', 'mysql2', 'better-sqlite3', 'sqlite3', 'node:sqlite', 'mongodb', 'mongoose', 'redis', 'ioredis',
   '@prisma/client', 'drizzle-orm', 'kysely', 'knex', 'typeorm', 'sequelize', '@supabase/supabase-js', '@libsql/client',
 ]);
+const MAX_FUNCTION_LINES = 100; // likewise
+const SPREAD_FILES = 3; // on a flat repo: a database package in this many files is spread (judgment)
 const EDGES_SHOWN = 12; // per folder loop in the text report; --json has all
 const SKIP_DIRS = new Set(['node_modules', 'venv', '__pycache__', 'dist', 'build']);
 // A valid npm package name (validate-npm-package-name), for telling a package subpath from an alias.
@@ -337,7 +340,7 @@ function measureGraph(json, folders, { withTests = false } = {}) {
 
   return {
     files: files.length,
-    limits: measureLimits(json, files),
+    limits: measureLimits(json, files, flattest.share > 0.5),
     testFilesLeftOut,
     skippedComponentFiles,
     unresolved: { local: { count: unresolvedLocal.length, examples: unresolvedLocal.slice(0, 5) }, packages: unresolvedPackages },
@@ -354,14 +357,116 @@ function measureGraph(json, folders, { withTests = false } = {}) {
 }
 
 /**
- * What the limits check (limits.mjs) would have to do here: files over the starting size, and
- * how far database packages, fetch and process.env are spread. Lines leave out blank lines but
- * not comments (no parser here); fetch and process.env are a text search.
+ * Lines that hold code: not blank, not only a comment, which is how limits.mjs counts. A small
+ * scanner, since nothing need be installed here; whether a `/` opens a regex is a guess from
+ * the character before it.
  */
-function measureLimits(json, files) {
+function codeLines(text) {
+  const lines = new Set();
+  const open = []; // brace depth inside each open template's ${ }
+  let line = 0;
+  let last = ''; // last code character
+  let word = ''; // the word it ends, for `return /x/`
+  let mode = text.startsWith('#!') ? '//' : 'code'; // ESLint takes a #! line for a comment
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (c === '\n') {
+      line++;
+      if (mode === '//' || mode === "'" || mode === '"' || mode === 'regex' || mode === 'class') mode = 'code';
+      continue;
+    }
+    if (mode === '//') continue;
+    if (mode === '/*') {
+      if (c === '*' && next === '/') {
+        mode = 'code';
+        i++;
+      }
+      continue;
+    }
+    if (/\s/.test(c)) {
+      if (mode === 'code') word += ' ';
+      continue;
+    }
+    if (mode === 'code' && c === '/' && (next === '/' || next === '*')) {
+      mode = `/${next}`;
+      i++;
+      continue;
+    }
+    lines.add(line);
+    if (mode === 'code') {
+      if (c === "'" || c === '"' || c === '`') mode = c;
+      else if (c === '/' && (last === '' || /[(,=:[!&|?{};+\-*%~^>]/.test(last) || /(?:^|[^\w$.])(?:return|typeof|case|in|of|do|else|void|await|yield)\s*$/.test(word))) mode = 'regex';
+      else if (open.length > 0 && c === '{') open[open.length - 1]++;
+      else if (open.length > 0 && c === '}' && open[open.length - 1]-- === 0) {
+        open.pop();
+        mode = '`';
+      }
+      last = c;
+      word = `${word}${c}`.slice(-12);
+    } else if (c === '\\') {
+      if (next !== '\n') i++;
+    } else if (mode === 'regex' || mode === 'class') {
+      if (c === '[') mode = 'class';
+      else if (c === ']') mode = 'regex';
+      else if (c === '/' && mode === 'regex') mode = 'code';
+    } else if (c === mode) mode = 'code';
+    else if (mode === '`' && c === '$' && next === '{') {
+      open.push(0);
+      mode = 'code';
+      last = '{';
+      i++;
+    }
+  }
+  return lines;
+}
+
+/** The repo's own TypeScript, or null: without it function sizes are not read. */
+function loadTypescript() {
+  try {
+    const ts = createRequire(path.resolve('package.json'))('typescript');
+    return typeof ts.createSourceFile === 'function' ? ts : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Every function in a file with its lines of code, counted as limits.mjs does: template text left out. */
+function functionSizes(ts, file, text, code) {
+  const jsx = /\.(?:tsx|jsx|[cm]?js)$/.test(file);
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, jsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const lineOf = (pos) => sf.getLineAndCharacterOfPosition(pos).line;
+  const inText = new Set();
+  const found = [];
+  const visit = (n) => {
+    if (n.kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral || (n.kind >= ts.SyntaxKind.TemplateHead && n.kind <= ts.SyntaxKind.TemplateTail)) {
+      for (let l = lineOf(n.getStart(sf)) + 1; l < lineOf(n.getEnd()); l++) inText.add(l);
+    }
+    if (ts.isFunctionLike(n) && n.body) {
+      const name = n.name?.getText(sf) ?? (n.parent && n.parent.name && n.parent.initializer === n ? n.parent.name.getText(sf) : 'unnamed');
+      found.push({ name, from: lineOf(n.getStart(sf)), to: lineOf(n.getEnd()) });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return found.map(({ name, from, to }) => {
+    let lines = 0;
+    for (let l = from; l <= to; l++) if (code.has(l) && !inText.has(l)) lines++;
+    return { file, line: from + 1, name, lines };
+  });
+}
+
+/**
+ * What the limits check (limits.mjs) would have to do here: files over the starting size, and
+ * how far database packages, fetch and process.env are spread (the last two by a text search).
+ * `flat`: most files sit in one folder, so a folder count says nothing and files are counted.
+ */
+function measureLimits(json, files, flat) {
   const code = new Set(files);
   const spreadOf = (list) => ({ files: list.length, folders: new Set(list.map((f) => path.posix.dirname(f))).size });
   const sizes = [];
+  const ts = loadTypescript();
+  const functions = [];
   const text = { fetch: [], env: [] };
   for (const file of files) {
     let t;
@@ -370,7 +475,9 @@ function measureLimits(json, files) {
     } catch {
       continue; // a saved cruise (--from) of files that are not here
     }
-    sizes.push({ file, lines: t.split('\n').filter((l) => l.trim() !== '').length });
+    const lines = codeLines(t);
+    sizes.push({ file, lines: lines.size });
+    if (ts) functions.push(...functionSizes(ts, file, t, lines).filter((f) => f.lines > MAX_FUNCTION_LINES));
     if (/(?<![\w$.])(?:(?:globalThis|window|self)\.)?fetch\(/.test(t)) text.fetch.push(file);
     if (/\bprocess\.env\b|\bimport\.meta\.env\b/.test(t)) text.env.push(file);
   }
@@ -389,28 +496,41 @@ function measureLimits(json, files) {
   const databases = [...users].map(([name, set]) => ({ package: name, ...spreadOf([...set]) })).sort((a, b) => b.files - a.files);
   sizes.sort((a, b) => b.lines - a.lines || (a.file < b.file ? -1 : 1));
   const over = sizes.length === 0 ? null : sizes.filter((x) => x.lines > MAX_FILE_LINES).length;
+  functions.sort((a, b) => b.lines - a.lines || (a.file < b.file ? -1 : 1));
   const suggest = [];
   if (over > 0) suggest.push('size limits');
-  if (databases.some((d) => d.folders > 1)) suggest.push('package boundaries');
-  return { maxFileLines: MAX_FILE_LINES, over, largest: sizes.slice(0, 5), spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest };
+  const isSpread = (d) => (flat ? d.files >= SPREAD_FILES : d.folders > 1);
+  if (databases.some(isSpread)) suggest.push('package boundaries');
+  for (const d of databases) d.spread = isSpread(d);
+  return { maxFileLines: MAX_FILE_LINES, flat, over, largest: sizes.slice(0, 5), functions: ts && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest };
 }
 
 function limitsText(l) {
-  const at = (s) => `${plural(s.files, 'file')} in ${plural(s.folders, 'folder')}`;
+  const at = (s) => plural(s.files, 'file') + (l.flat ? '' : ` in ${plural(s.folders, 'folder')}`);
   const lines = [];
   if (l.over === null) lines.push('file sizes: not read (the files are not here)');
   else {
-    lines.push(`files over ${l.maxFileLines} lines (blank lines left out, comments counted): ${l.over}; largest:`);
+    lines.push(`files over ${l.maxFileLines} lines of code (blank lines and comments left out): ${l.over}; largest:`);
     for (const f of l.largest) lines.push(`  ${f.file}: ${f.lines}`);
   }
+  if (l.functions) {
+    lines.push(`functions over ${l.functions.maxFunctionLines} lines of code: ${l.functions.over}${l.functions.over > 0 ? '; largest:' : ''}`);
+    for (const f of l.functions.largest) lines.push(`  ${f.file}:${f.line} ${f.name}: ${f.lines}`);
+  } else if (l.over !== null) lines.push('function sizes: not read (typescript is not installed here)');
   for (const d of l.spread.databases) lines.push(`database package ${d.package}: imported by ${at(d)}`);
-  lines.push(`files that mention fetch(: ${at(l.spread.fetch)}; process.env: ${at(l.spread.env)} (a text search)`);
+  lines.push(`files that mention fetch(: ${at(l.spread.fetch)}; process.env: ${at(l.spread.env)} (a text search, for information: not used for "also:")`);
   const why = [];
   if (l.suggest.includes('size limits')) why.push(`size limits — ${plural(l.over, 'file')} over ${l.maxFileLines} lines`);
   if (l.suggest.includes('package boundaries')) {
-    why.push(`package boundaries — ${l.spread.databases.filter((d) => d.folders > 1).map((d) => `${d.package} in ${d.folders} folders`).join(', ')}`);
+    why.push(`package boundaries — ${l.spread.databases.filter((d) => d.spread).map((d) => `${d.package} in ${l.flat ? plural(d.files, 'file') : plural(d.folders, 'folder')}`).join(', ')}`);
   }
-  const also = why.length > 0 ? `also: ${why.join('; ')}. See "Limits" in SKILL.md; it stacks with any pick above` : 'also: nothing more; no file over the limit seen and no database package in several folders';
+  // Long functions alone do not suggest the check: in the trials about half of them were lists
+  // of routes or page templates, where long is normal.
+  const long = l.functions?.over ? `${plural(l.functions.over, 'function')} over ${l.functions.maxFunctionLines} lines` : '';
+  let also;
+  if (why.length > 0) also = `also: ${why.join('; ')}${long ? ` (and ${long})` : ''}. See "Limits" in SKILL.md; it stacks with any pick above`;
+  else if (long) also = `also: nothing pressing; no long file or spread database package seen, but ${long}. Read them: one that does several jobs is worth splitting, a list of routes is not`;
+  else also = 'also: nothing more; no file over the limit seen and no database package spread around';
   return { lines, also };
 }
 

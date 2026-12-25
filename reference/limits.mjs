@@ -57,13 +57,13 @@ export function parseConfig(text, where = CONFIG) {
     throw bad(`not JSON (${e.message})`);
   }
   if (!c || typeof c !== 'object' || Array.isArray(c)) throw bad('expected an object');
-  const known = ['folders', 'ignore', 'maxFileLines', 'maxFunctionLines', 'boundaries', 'places'];
+  const known = ['folders', 'ignore', 'maxFileLines', 'maxFunctionLines', 'noFunctionLimit', 'boundaries', 'places'];
   for (const k of Object.keys(c)) if (!known.includes(k)) throw bad(`unknown setting "${k}" (known: ${known.join(', ')})`);
   const paths = (v, name) => {
     if (!isList(v) || !v.every(isPlainPath)) throw bad(`${name} must list paths from the repo root, without ./ or wildcards`);
   };
   paths(c.folders, 'folders');
-  if (c.ignore !== undefined && c.ignore.length !== 0) paths(c.ignore, 'ignore');
+  for (const k of ['ignore', 'noFunctionLimit']) if (c[k] !== undefined && c[k].length !== 0) paths(c[k], k);
   for (const k of ['maxFileLines', 'maxFunctionLines']) {
     if (c[k] !== undefined && !(Number.isInteger(c[k]) && c[k] > 0)) throw bad(`${k} must be a whole number above 0`);
   }
@@ -86,11 +86,14 @@ export function parseConfig(text, where = CONFIG) {
     throw bad('places must map a folder to one line of text');
   }
   if (!c.maxFileLines && !c.maxFunctionLines && !c.boundaries?.length) throw bad('nothing to check: set maxFileLines, maxFunctionLines or boundaries');
-  return { ignore: [], boundaries: [], places: {}, ...c };
+  return { ignore: [], noFunctionLimit: [], boundaries: [], places: {}, ...c };
 }
 
 /** Is `file` the path `p` or inside it? */
 const within = (file, p) => file === p.replace(/\/+$/, '') || file.startsWith(`${p.replace(/\/+$/, '')}/`);
+
+/** Does the function limit apply to this file? */
+const limitsFunctions = (file, c) => Boolean(c.maxFunctionLines) && !c.noFunctionLimit.some((p) => within(file, p));
 
 /** Does the check look at this file under these settings? */
 export function inScope(file, c) {
@@ -102,6 +105,32 @@ export function inScope(file, c) {
 
 const inRegex = (s) => s.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&').replace(/\//g, '\\u002F'); // esquery allows no / inside /.../
 
+const SPAN = 'a function';
+const TEXT = 'template text';
+
+/**
+ * A function's lines without those that hold nothing but template text: a page made of one long
+ * template is markup, and splitting it helps nobody. A line with ${...} in it is code. The file
+ * limit still counts them all, so moving code into a string does not hide it there.
+ * ESLint 10 reports only the function's head, ESLint 9 all of it; both are matched to its span.
+ */
+function withoutTemplateText(m, lines, messages, source) {
+  const pos = (l, col) => l * 1e6 + col;
+  const from = pos(m.line, m.column);
+  const to = pos(m.endLine, m.endColumn);
+  const spans = messages.filter((x) => x.message === SPAN).map((x) => ({ x, a: pos(x.line, x.column), b: pos(x.endLine, x.endColumn) }));
+  const size = (s) => s.b - s.a;
+  const whole = spans.filter((s) => s.b === to && s.a >= from).sort((p, q) => size(q) - size(p))[0];
+  const fn = whole ?? spans.filter((s) => s.a <= to && to <= s.b).sort((p, q) => size(p) - size(q))[0];
+  if (!fn) throw new Fail(`cannot find the function ESLint reported at line ${m.line}`);
+  const text = new Set();
+  for (const x of messages) {
+    if (x.message !== TEXT) continue;
+    for (let l = Math.max(x.line, fn.x.line) + 1; l < Math.min(x.endLine, fn.x.endLine); l++) if (source[l - 1].trim() !== '') text.add(l);
+  }
+  return lines - text.size;
+}
+
 /** Stock ESLint rules for the settings. Boundary messages start with `boundary <name>`. */
 function eslintRules(c) {
   const count = { skipBlankLines: true, skipComments: true };
@@ -109,6 +138,8 @@ function eslintRules(c) {
   if (c.maxFileLines) rules['max-lines'] = ['error', { max: c.maxFileLines, ...count }];
   if (c.maxFunctionLines) rules['max-lines-per-function'] = ['error', { max: c.maxFunctionLines, ...count }];
   const syntax = [];
+  // Not violations: where functions and template text sit, for withoutTemplateText below.
+  if (c.maxFunctionLines) syntax.push({ selector: ':function', message: SPAN }, { selector: 'TemplateElement', message: TEXT });
   const globals = [];
   const properties = [];
   for (const b of c.boundaries) {
@@ -210,12 +241,17 @@ async function measure(root, c) {
   for (const r of results) {
     const file = path.relative(root, r.filePath).split(path.sep).join('/');
     const e = { functions: [], boundaries: {} };
+    const source = r.messages.some((m) => m.message === TEXT) ? readFileSync(r.filePath, 'utf8').split(/\r\n|[\r\n\u2028\u2029]/) : [];
     for (const m of r.messages) {
       if (m.fatal || !m.ruleId) throw new Fail(`cannot read ${file}:${m.line ?? '?'}: ${m.message}`);
+      if (m.message === SPAN || m.message === TEXT) continue;
       const size = m.message.match(/^(.*?) has too many lines \((\d+)\)/);
       if (m.ruleId === 'max-lines' && size) e.fileLines = Number(size[2]);
-      else if (m.ruleId === 'max-lines-per-function' && size) e.functions.push({ name: size[1], lines: Number(size[2]) });
-      else {
+      else if (m.ruleId === 'max-lines-per-function' && size) {
+        if (!limitsFunctions(file, c)) continue;
+        const lines = withoutTemplateText(m, Number(size[2]), r.messages, source);
+        if (lines > c.maxFunctionLines) e.functions.push({ name: size[1], lines });
+      } else {
         const name = m.message.match(/boundary ([a-z0-9-]+)\.?$/i)?.[1];
         const b = c.boundaries.find((x) => x.name === name);
         if (!b) throw new Fail(`cannot read this ESLint message (${m.ruleId}): ${m.message}`);
@@ -258,7 +294,7 @@ export function worse(prev, next, was, now = was) {
     if (e.fileLines > fileCap) out.push({ kind: 'file', file, lines: e.fileLines, cap: fileCap, listed: p.fileLines !== undefined });
     const caps = (p.functions ?? []).map((f) => f.lines).sort((a, b) => b - a);
     [...(e.functions ?? [])].sort((a, b) => b.lines - a.lines).forEach((f, i) => {
-      const cap = was.maxFunctionLines ? Math.max(was.maxFunctionLines, caps[i] ?? 0) : Infinity;
+      const cap = limitsFunctions(file, was) ? Math.max(was.maxFunctionLines, caps[i] ?? 0) : Infinity;
       if (f.lines > cap) out.push({ kind: 'function', file, name: f.name, lines: f.lines, cap, listed: caps[i] !== undefined });
     });
     for (const [name, n] of Object.entries(e.boundaries ?? {})) {

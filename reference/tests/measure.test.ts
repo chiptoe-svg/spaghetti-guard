@@ -33,7 +33,7 @@ function measure(graph: object | null, args: string[], setup?: (dir: string) => 
   setup?.(dir);
   const from = path.join(dir, 'graph.json');
   if (graph) writeFileSync(from, JSON.stringify(graph));
-  const r = spawnSync('node', [SCRIPT, ...(graph ? ['--from', from] : []), ...args], { cwd: dir, encoding: 'utf8' });
+  const r = spawnSync('node', [SCRIPT, ...(graph ? ['--from', from] : []), ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } }); // no global packages
   const out = `${r.stdout}${r.stderr}`;
   return { code: r.status, out, json: () => JSON.parse(r.stdout) };
 }
@@ -356,10 +356,53 @@ describe('measure.mjs says whether the limits check fits (v1.9)', () => {
     g.modules.forEach((m, i) => m.dependencies.push(i < 3 ? db : type));
     const setup = files({ 'src/a/x.ts': "fetch('/x'); process.env.A;\n", 'src/b/y.ts': 'process.env.B;\n', 'src/c/z.ts': '\n', 'src/d/t.ts': '\n' });
     const j = measure(g, ['--json', 'src'], setup).json();
-    expect(j.limits.spread.databases).toEqual([{ package: 'pg', files: 3, folders: 3 }]);
+    expect(j.limits.spread.databases).toEqual([{ package: 'pg', files: 3, folders: 3, spread: true }]);
     expect(j.limits.spread.env).toEqual({ files: 2, folders: 2 });
     expect(j.limits.spread.fetch).toEqual({ files: 1, folders: 1 });
     expect(j.limits.suggest).toEqual(['package boundaries']);
+  });
+  it('leaves comments out, as the check does, so both name the same files', () => {
+    const g = cruise({ 'src/a.ts': [], 'src/b.ts': [] });
+    const tricky = [
+      '// one', '/* two', ' three */', 'const a = 1; // four', "const u = 'http://x/*';", 'const r = /[/*]/;', 'const t = `', '// text', '/* text', '${a /* x */}`;',
+      'const d = a / 2; /* five */', '/* six */ const e = 1;', '', '/** seven', ' */',
+    ].join('\n');
+    const setup = files({ 'src/a.ts': `${body(499)}${'// note\n'.repeat(50)}`, 'src/b.ts': tricky });
+    const l = measure(g, ['--json', 'src'], setup).json().limits;
+    expect(l.over).toBe(0);
+    expect(l.largest).toEqual([{ file: 'src/a.ts', lines: 499 }, { file: 'src/b.ts', lines: 9 }]);
+  });
+  it('reports functions over 100 lines when typescript is there, and says so instead of "nothing more"', () => {
+    const g = cruise({ 'src/a.ts': [] });
+    const text = `#!/usr/bin/env node\nexport function long() {\n${'  void 0; // x\n\n'.repeat(110)}}\nexport const page = () => \`\n${'<p>\n'.repeat(150)}\`;\n`;
+    const setup = files({ 'src/a.ts': text });
+    const withTs = (d: string) => {
+      setup(d);
+      symlinkSync(path.join(ROOT, 'node_modules'), path.join(d, 'node_modules'));
+    };
+    const l = measure(g, ['--json', 'src'], withTs).json().limits;
+    expect(l.largest).toEqual([{ file: 'src/a.ts', lines: 264 }]);
+    expect(l.functions).toEqual({ maxFunctionLines: 100, over: 1, largest: [{ file: 'src/a.ts', line: 2, name: 'long', lines: 112 }] });
+    expect(l.suggest).toEqual([]);
+    const out = measure(g, ['src'], withTs).out;
+    expect(out).toMatch(/^functions over 100 lines of code: 1; largest:\n {2}src\/a\.ts:2 long: 112$/m);
+    expect(out).toMatch(/^also: nothing pressing.*1 function over 100 lines/m);
+    expect(measure(g, ['src'], setup).out).toMatch(/^function sizes: not read \(typescript is not installed here\)$/m);
+  });
+  it('says that the fetch and process.env counts decide nothing', () => {
+    expect(measure(cruise({ 'src/a.ts': [] }), ['src'], files({ 'src/a.ts': '\n' })).out).toMatch(/\(a text search, for information: not used for "also:"\)$/m);
+  });
+  it('on a flat repo, judges spread by files and does not quote folders', () => {
+    const db = { module: 'pg', resolved: 'node_modules/pg/index.js', dependencyTypes: ['npm', 'import'] };
+    const g = cruise({ 'src/a.ts': [], 'src/b.ts': [], 'src/c.ts': [], 'src/d.ts': [] });
+    const setup = files({ 'src/a.ts': 'process.env.A;\n', 'src/b.ts': '\n', 'src/c.ts': '\n', 'src/d.ts': '\n' });
+    g.modules.slice(0, 2).forEach((m) => m.dependencies.push(db));
+    expect(measure(g, ['--json', 'src'], setup).json().limits.suggest).toEqual([]);
+    g.modules[2]!.dependencies.push(db);
+    const out = measure(g, ['src'], setup).out;
+    expect(out).toMatch(/^database package pg: imported by 3 files$/m);
+    expect(out).toMatch(/process\.env: 1 file \(a text search/m);
+    expect(out).toMatch(/^also: package boundaries — pg in 3 files\./m);
   });
   it('says nothing is needed on a small tidy repo, and that sizes were not read when the files are absent', () => {
     const g = cruise({ 'src/a.ts': [] });

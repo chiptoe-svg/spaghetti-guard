@@ -25,7 +25,7 @@ Files and functions have a limit. Today's oversized ones are listed and may not 
 
 - **Pros:** hits the most common failure directly; needs no layer table; works on a flat repo. Detection is stock ESLint.
 - **Cons:** length is a stand-in for complexity: a long table of data is fine, and a short function can be a mess. A limit can push an agent to split a file at a bad place just to pass.
-- **Challenges:** ESLint's own list of accepted violations counts violations, not lines, so a listed file could keep growing (tested). We keep our own list. The starting limits, 500 and 100, are judgment; in the trial they listed 20 files and 49 functions, against 45 and 195 at 300 and 50.
+- **Challenges:** ESLint's own list of accepted violations counts violations, not lines, so a listed file could keep growing (tested). We keep our own list. The starting limits, 500 and 100, are judgment; on NanoClaw they listed 20 files and 49 functions, against 45 and 195 at 300 and 50. Two trial apps found the file limit right and the function limit noisier: page templates (now left out) and route lists (now a setting).
 - **Settle in the trial:** are 500 and 100 right? Do agents split files sensibly, or shuffle lines?
 
 ## 2. Package boundaries (v1.9)
@@ -35,7 +35,7 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 - **Pros:** data, network and secrets access stay in one place, with no layer table. The message says which folder to use.
 - **Cons:** someone has to choose the folders. An app with no such folder starts with a long list.
 - **Challenges:** wrappers hide access: once `src/db` exports a raw connection, anyone can use it. SDKs make network calls without `fetch`, so each must be named. In the trial `better-sqlite3` was imported in 9 folders and `process.env` was read in 62 files (`src` and `setup`), so start with one boundary, not three.
-- **Settle in the trial:** which boundary pays first? Is `process.env` too noisy in command-line tools?
+- **Settle in the trial:** which boundary pays first? Is `process.env` too noisy in command-line tools? (First answer, from one app: yes.)
 
 ## 6. "Where things go" for agents (v1.9)
 

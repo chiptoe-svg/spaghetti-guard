@@ -142,10 +142,10 @@ Run `lint-imports` in the pre-commit hook; it exits non-zero on a broken contrac
 
 ## Limits: file size, function size, package boundaries
 
-For TypeScript and JavaScript. Needs no layer table, works on a flat repo, and stacks with any pick above, **none** included. `measure.mjs` prints an `also:` line that says whether it fits: a file over 500 lines, or a database package imported in several folders. If it says nothing more is needed, do not install this.
+For TypeScript and JavaScript. Needs no layer table, works on a flat repo, and stacks with any pick above, **none** included. `measure.mjs` prints an `also:` line that says whether it fits: a file over 500 lines, or a database package spread around (several folders; on a flat repo, 3 files or more). If it says nothing more is needed, do not install this. "Nothing pressing" means there are only long functions: read them with the owner before installing anything. It reads function sizes only when the repo has TypeScript installed.
 
 It does three things:
-- **Size:** a file or function may not pass its limit; one that already has may not grow. Blank lines and comments do not count.
+- **Size:** a file or function may not pass its limit; one that already has may not grow. Blank lines and comments do not count. For functions, neither do lines that hold only template text (an HTML page in backticks); for files they do.
 - **Boundaries:** only the named folders may import a package, use a global such as `fetch`, or read `process.env`.
 - **A "where things go" section** in CLAUDE.md, written from the same settings, so an agent knows the rules before it writes.
 
@@ -156,7 +156,8 @@ ESLint's stock rules detect; `limits.mjs` keeps the list of today's violations, 
 1. **Agree on the settings with the owner.** Copy `reference/limits.config.json` to the repo root and edit it:
    - `folders`: where the code is. `ignore`: generated code, by path.
    - `maxFileLines`, `maxFunctionLines`: 500 and 100 are judgment, not measured optima. Leave either out to switch it off.
-   - `boundaries`: delete the examples and keep what is true here. **Start with one**, usually the database. Each needs `name`, `only` (folders or files) and at least one of `packages`, `globals`, `env: true`. `why` ends up in the message and the section.
+   - `noFunctionLimit`: files or folders the function limit skips; the file limit still holds. For code where long is normal, such as a file that registers routes. Without it, each new route in a listed function is blocked. Read the function first: a factory that does several jobs belongs on the list, not here.
+   - `boundaries`: delete the examples and keep what is true here. **Start with one**, usually the database. `env: true` was too noisy in the first trial app; scripts and tools read `process.env` as a matter of course. Each needs `name`, `only` (folders or files) and at least one of `packages`, `globals`, `env: true`. `why` ends up in the message and the section.
    - `places`: one line per folder on what belongs there.
 2. **Copy** `reference/limits.mjs` to `scripts/arch/` and `reference/hooks/limits-gate.sh` to the hook folder (`chmod +x`). Add `eslint` (9 or later) and `typescript-eslint` as devDependencies if the repo lacks them.
 3. **Create the list:** `node scripts/arch/limits.mjs --update --init`. Show the owner the counts it prints. If nearly everything is listed, the settings are wrong: change them and run it again (allowed until the list is committed).
@@ -192,6 +193,7 @@ ESLint's stock rules detect; `limits.mjs` keeps the list of today's violations, 
 - tests, `.d.ts`, `.vue` and `.svelte` files, which are not checked;
 - loosened settings: a raised limit passes, with the notice;
 - a function that shrank making room for another in the same file to grow to its old size (functions are compared by size rank, not by name);
+- code written as text inside a template, such as a script in an HTML page: only the file limit sees it;
 - code split badly to get under a limit. Read the split.
 
 Not tried on a monorepo.

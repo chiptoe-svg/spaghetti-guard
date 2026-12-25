@@ -8,7 +8,11 @@ From issue #4, suggestions 1, 2 and 6. No change to the layer checker or its hoo
 - `limits.mjs --guide` writes a "Where things go" section for CLAUDE.md or AGENTS.md from the settings and the layer table; a stale section blocks the commit.
 - `measure.mjs` reports the largest files and how far database packages, `fetch` and `process.env` are spread, and adds an `also:` line saying whether the limits check fits. The pick itself is unchanged.
 - `docs/ROADMAP.md`: all seven suggestions with pros, cons and challenges.
-- Not yet done: the independent review that a release needs, and trials in other repos.
+- After the first two trials (issue #4):
+  - Function sizes leave out lines that hold only template text. A page-rendering function of 2,222 lines would otherwise be listed forever.
+  - New setting `noFunctionLimit` for files where long functions are normal, such as route registration.
+  - `measure.mjs` leaves comments out, so it and `limits.mjs` give the same file count (compared with ESLint on 1,193 files: no difference). On a flat repo it judges spread by files, not folders. It lists functions over 100 lines when TypeScript is installed, and no longer says "nothing more" when there are some. It says that the `fetch` and `process.env` counts decide nothing.
+- Not yet done: the independent review that a release needs, and more trials (the push hook in a real repo, commit times on a large one).
 
 ## v1.8 (2026-12-24)
 

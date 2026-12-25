@@ -134,6 +134,43 @@ describe('a commit is blocked when', () => {
     r.put('src/f.ts', fn('renamed', 13));
     expect(r.commit().out).toContain("Function 'renamed', 13 lines of code, the list allows 12");
   });
+  it('template text does not count toward a function, but code in and around it does, and the file still counts it all', () => {
+    const page = (text: number, code: number) =>
+      `export function page(a: string[]) {\n${'  void 0;\n'.repeat(code)}  return \`\n${'<p>text</p>\n'.repeat(text)}\`;\n}\n`;
+    const r = repo({ ...CONFIG, maxFileLines: 60 });
+    r.put('src/p.ts', page(40, 4)); // 8 lines without the text
+    const ok = r.commit();
+    expect(ok.code, ok.out).toBe(0);
+    r.put('src/p.ts', page(40, 5));
+    expect(r.commit().out).toContain("Function 'page', 9 lines of code, the limit is 8");
+    r.put('src/p.ts', page(60, 1));
+    expect(r.commit().out).toContain('file-too-long src/p.ts: 65');
+    // an arrow, a method and a function inside a template are each measured on their own lines
+    const inner = `export const v = (a: number[]) => \`\n<ul>\n\${a.map((x) => {\n${'  void 0;\n'.repeat(8)}  return x;\n})}\n</ul>\n\`;\n`;
+    r.put('src/p.ts', inner);
+    const c = r.commit();
+    expect(c.out).toContain('Arrow function, 11 lines of code');
+    expect(c.out).toContain('Arrow function, 13 lines of code');
+    r.put('src/p.ts', `export class C {\n  async m() {\n    return \`\n${'x\n'.repeat(20)}\`;\n  }\n}\n`);
+    const m = r.commit();
+    expect(m.code, m.out).toBe(0);
+  });
+  it('files in noFunctionLimit are exempt from the function limit only, and taking one off the list may enter it', () => {
+    const r = repo({ ...CONFIG, noFunctionLimit: ['src/routes.ts'] });
+    r.put('src/routes.ts', fn('routes', 15));
+    const ok = r.commit();
+    expect(ok.code, ok.out).toBe(0);
+    r.put('src/routes.ts', fn('routes', 21));
+    expect(r.commit().out).toContain('file-too-long src/routes.ts');
+    r.put('src/routes.ts', fn('routes', 15));
+    r.put('src/other.ts', fn('other', 15));
+    expect(r.commit().out).toContain('function-too-long src/other.ts');
+    r.git('rm', '-q', '-f', 'src/other.ts');
+    r.settings(CONFIG);
+    expect(r.limits('--update').code).toBe(0);
+    expect(r.list()['src/routes.ts']).toEqual({ functions: [{ name: "Function 'routes'", lines: 15 }] });
+    expect(r.commit().code).toBe(0);
+  });
   it('a second long function joins a listed one', () => {
     const r = repo(CONFIG, { 'src/f.ts': fn('long', 12) });
     r.put('src/f.ts', fn('long', 10) + fn('two', 9));
