@@ -242,15 +242,33 @@ function measurePython(files, folders, opts) {
   return { language: PYTHON.name, ...m, unparsed, pick: pickPython(m, unparsed) };
 }
 
+/** Would import-linter see a loop between these? Only when all of them sit in one regular package. */
+function linterSees(members) {
+  const has = (dir) => existsSync(path.join(dir, '__init__.py'));
+  const topPackage = (f) => {
+    let dir = f.endsWith('.py') ? path.posix.dirname(f) : f;
+    let top = null;
+    while (has(dir)) {
+      top = dir;
+      if (dir === '.') break;
+      dir = path.posix.dirname(dir);
+    }
+    return top;
+  };
+  const tops = new Set(members.map(topPackage));
+  return tops.size === 1 && !tops.has(null) && !members.some((f) => tops.has(f));
+}
+
 /** The Python rows of the table in SKILL.md. */
 function pickPython(m, unparsed) {
   const loops = m.folderLoops.length;
   const circles = m.fileCycles.withoutTypeOnly.count;
+  const seen = m.folderLoops.filter((l) => linterSees(l.folders)).length;
+  if (seen > 0) {
+    return { pick: 'import-linter', row: 'Python with a loop', reason: `${plural(seen, 'loop')} between neighbours in a package: break ${seen === 1 ? 'it' : 'them'} first (cleanup.md); "Python: import-linter" in SKILL.md can keep them out after that` };
+  }
   if (loops > 0) {
-    const members = m.folderLoops.flatMap((l) => l.folders);
-    const hidden = members.filter((f) => !f.endsWith('.py') && !existsSync(path.join(f, '__init__.py')));
-    const unseen = hidden.length > 0 ? `. It skips folders without an __init__.py: ${hidden.join(', ')}` : '';
-    return { pick: 'import-linter', row: 'Python with a loop', reason: `${plural(loops, 'loop')} between neighbours in a package: break ${loops === 1 ? 'it' : 'them'} first (cleanup.md); "Python: import-linter" in SKILL.md can keep them out after that${unseen}` };
+    return { pick: 'none', row: 'Python without a loop a tool can guard', reason: `${plural(loops, 'loop')} to break with cleanup.md, but import-linter would not see ${loops === 1 ? 'it' : 'them'}: it checks one package at a time and skips folders without an __init__.py` };
   }
   if (unparsed.count > 0) {
     return { pick: 'undecided', row: 'not measured', reason: `no loop seen, but the imports of ${plural(unparsed.count, 'file')} could not be read, so one may be missing` };
@@ -414,7 +432,7 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
       if (d.coreModule) continue;
       if (d.couldNotResolve) {
         const spec = d.module ?? d.resolved ?? '';
-        if (isLocalSpecifier(spec, folders)) unresolvedLocal.push(`${m.source} -> ${spec}`);
+        if (d.local || isLocalSpecifier(spec, folders)) unresolvedLocal.push(`${m.source} -> ${spec}`);
         else unresolvedPackages++;
         continue;
       }
@@ -766,11 +784,11 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 function text(r) {
   const lines = [];
+  if (r.javascriptFailed) lines.push(`TypeScript/JavaScript: not measured: ${r.javascriptFailed.split('\n').join(' ')}`, '');
   for (const p of r.ignoredNothing) lines.push(`--ignore ${p} matched nothing: give the path from the repo root, such as src/generated`);
   if (r.python) lines.push('== TypeScript/JavaScript ==');
   lines.push(...partText(r, r));
   if (r.python) lines.push('', '== Python ==', ...(r.python.failed ? [`not measured: ${r.python.failed}`] : partText(r.python, r)));
-  if (r.javascriptFailed) lines.push(`TypeScript/JavaScript: not measured: ${r.javascriptFailed.split('\n').join(' ')}`);
   if (r.pythonOutside > 0) lines.push(`${plural(r.pythonOutside, 'Python file')} outside the given folders: not measured; add their folder to include them`);
   lines.push(HAND_CHECK);
   return `${lines.join('\n')}\n`;
@@ -838,6 +856,7 @@ function main(argv) {
   const inside = allPython.filter((f) => rootOf(f, opts.folders) !== null);
   const hasJs = opts.from !== null || opts.folders.some((f) => filesUnder(f, CODE, ignored).some((x) => !JS.leaveOut.test(x)));
   const how = { withTests: opts.withTests, ignored };
+  if (opts.tsConfig && !existsSync(opts.tsConfig)) throw new Fail(`--ts-config ${opts.tsConfig}: no such file`);
   const measureJs = () => {
     const json = opts.from ? parseGraph(readFrom(opts.from), opts.from) : cruise(opts.folders, opts.tsConfig);
     const ws = workspaces();
@@ -853,7 +872,7 @@ function main(argv) {
     }
   };
   // One language that cannot be measured does not take the other one down with it.
-  const js = hasJs || inside.length === 0 ? attempt(measureJs) : null;
+  const js = opts.from ? measureJs() : hasJs || inside.length === 0 ? attempt(measureJs) : null;
   const py = inside.length > 0 ? attempt(() => measurePython(inside, opts.folders, how)) : null;
   const jsStands = js && !js.failed;
   if (!jsStands && (!py || py.failed)) throw new Fail([js?.failed, py?.failed].filter(Boolean).join('\n'));

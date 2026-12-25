@@ -5,8 +5,8 @@
 # commit:
 #   1. run the full layer check on the exported tree (--tree), and
 #   2. refuse baseline growth versus the remote sha, or, for a new remote branch, versus the
-#      merge base with the main branch of the remote it goes to (--base). With neither, the
-#      ratchet is skipped with a note.
+#      merge base with the nearest main branch, of that remote or of origin (--base). With
+#      neither, the ratchet is skipped with a note.
 # This catches what got past pre-commit (--no-verify, revert, cherry-pick, rebase).
 # Not stopped: git push --no-verify.
 unset ARCH_ROOT ARCH_TARGETS ARCH_CONFIG ARCH_DEPCRUISE_BIN VITEST
@@ -27,11 +27,18 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   commit=$(git rev-parse -q --verify "$local_sha^{commit}" </dev/null) || { echo "layer check: $local_ref is not a commit; skipped" >&2; continue; }
   base=""
   case "$remote_sha" in *[!0]*) git cat-file -e "$remote_sha^{commit}" 2>/dev/null </dev/null && base=$remote_sha ;; esac
-  # A new branch: the main branch of the remote it goes to ($1), then of origin.
-  for ref in "refs/remotes/$1/HEAD" "refs/remotes/$1/main" "refs/remotes/$1/master" refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do
-    [ -z "$base" ] || break
-    if git merge-base "$ref" "$commit" >/dev/null 2>&1 </dev/null; then base=$ref; fi
-  done
+  # A new branch: the main branch of the remote it goes to ($1), or of origin, whichever it left
+  # last. A fork's main can lag behind; what the newer one already has is not growth.
+  if [ -z "$base" ]; then
+    nearest=""
+    for ref in "refs/remotes/$1/HEAD" "refs/remotes/$1/main" "refs/remotes/$1/master" refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do
+      mb=$(git merge-base "$ref" "$commit" 2>/dev/null </dev/null) || continue
+      ahead=$(git rev-list --count "$mb..$commit" </dev/null) || continue
+      if [ -z "$nearest" ] || [ "$ahead" -lt "$nearest" ]; then nearest=$ahead; base=$ref; fi
+    done
+    # No shared history with any of them: origin/main still says that this cannot be compared.
+    if [ -z "$base" ] && git rev-parse -q --verify 'refs/remotes/origin/main^{commit}' >/dev/null </dev/null; then base=refs/remotes/origin/main; fi
+  fi
   # A commit without the gate passes only if the gate never existed on its side: the merge
   # base with the comparison base has no checker either (or, with no base, no ancestor had one).
   # A branch that deleted the gate is still blocked.

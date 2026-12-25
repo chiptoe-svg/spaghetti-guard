@@ -94,6 +94,11 @@ class Modules:
                 self.shared.append(f)
             self.shared.append(os.path.dirname(f))
 
+    def on_disk(self, parts, root):
+        """There, but not among the files given: an ignored folder, for example."""
+        path = os.path.join(root, *parts)
+        return os.path.exists(path + ".py") or self.is_package(path)
+
     def is_package(self, folder):
         if folder not in self.packages:
             self.packages[folder] = os.path.exists(os.path.join(folder, "__init__.py"))
@@ -160,7 +165,7 @@ def dependencies(file, tree, modules):
 
     def missing(spec, typing):
         """A local file that is not among those given: ignored, compiled, or made at build time."""
-        out.append({"module": spec, "resolved": spec, "dependencyTypes": ["unknown"] + (["type-only"] if typing else []), "couldNotResolve": True})
+        out.append({"module": spec, "resolved": spec, "dependencyTypes": ["unknown"] + (["type-only"] if typing else []), "couldNotResolve": True, "local": True})
 
     def absolute(parts, names, typing):
         # A local file with a standard name is almost never what is meant, unless it is spelled out.
@@ -177,7 +182,7 @@ def dependencies(file, tree, modules):
                     add(f, ".".join(parts), typing)
                 return
         spec = ".".join(parts)
-        if any(modules.file_of(parts[:1], r) for r in modules.roots(file)):
+        if any(modules.file_of(parts[:1], r) or modules.on_disk(parts, r) for r in modules.roots(file)):
             missing(spec, typing)
         else:
             out.append({"module": spec, "resolved": spec, "dependencyTypes": ["npm", "import"] + (["type-only"] if typing else [])})
@@ -243,5 +248,9 @@ if __name__ == "__main__":
     except (ValueError, RuntimeError):
         pass  # the default will do for ordinary code
     worker = threading.Thread(target=main)
-    worker.start()
-    worker.join()
+    try:
+        worker.start()
+    except RuntimeError:  # no memory for the deep stack
+        main()
+    else:
+        worker.join()

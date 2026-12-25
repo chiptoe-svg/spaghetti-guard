@@ -114,7 +114,7 @@ A new circle exits non-zero and blocks the commit; listed circles pass. **Tell t
 
 ### Python: import-linter
 
-The measuring step finds the loops this contract would catch (`pick: import-linter`), and breaking them ([cleanup.md](cleanup.md)) may be all that is needed. Install this to keep them out, or to hold layers the owner can name. A circle that only goes through a package's own `__init__.py` is reported too, but import-linter does not check it, and most are harmless. It also skips folders without an `__init__.py`.
+The measuring step finds the loops this contract would catch (`pick: import-linter`), and breaking them ([cleanup.md](cleanup.md)) may be all that is needed. Install this to keep them out, or to hold layers the owner can name. A circle that only goes through a package's own `__init__.py` is reported too, but import-linter does not check it, and most are harmless. It also skips folders without an `__init__.py`, and loops between two separate packages; the measuring step says when that is the case. `exclude_type_checking_imports` makes the contract count as the measuring step does.
 
 Use [import-linter](https://github.com/seddonym/import-linter) as it is; do not build a checker around it. `layers` blocks upward imports; `acyclic_siblings` blocks loops between neighbours (files and packages side by side) under each `ancestors` package, at every level below it (not `independence`, which also bans one-way imports). Use the root package as the ancestor to cover top-level packages; a layer may be a single module such as `app.settings`. Imports made inside functions count. Measure first: run `lint-imports` with the contracts and no `ignore_imports` and read what breaks. If a loop needs dozens of pairs to grandfather, break its bridge imports first (cleanup.md) and list only what remains.
 
@@ -122,6 +122,7 @@ Use [import-linter](https://github.com/seddonym/import-linter) as it is; do not 
 # .importlinter
 [importlinter]
 root_package = app
+exclude_type_checking_imports = True
 
 [importlinter:contract:layers]
 name = Layers

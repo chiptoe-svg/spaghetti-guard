@@ -533,10 +533,9 @@ describe('measure.mjs on Python (v1.9.1)', () => {
   it.each([
     ['absolute imports', { 'app/__init__.py': '', 'app/a.py': 'from app.b import f\n', 'app/b.py': 'import app.a\n' }, ['app']],
     ['relative imports', { 'app/__init__.py': '', 'app/a.py': 'from . import b\n', 'app/b.py': 'from .a import g\n' }, ['app']],
-    ['imports inside functions', { 'app/a.py': 'from app.b import f\n', 'app/b.py': 'def f():\n    from app import a\n    return a\n' }, ['app']],
+    ['imports inside functions', { 'app/__init__.py': '', 'app/a.py': 'from app.b import f\n', 'app/b.py': 'def f():\n    from app import a\n    return a\n' }, ['app']],
     ['a src layout', { 'src/app/__init__.py': '', 'src/app/a.py': 'from app.b import f\n', 'src/app/b.py': 'from app.a import g\n' }, ['src']],
     ['a package below another folder', { 'backend/app/__init__.py': '', 'backend/app/a.py': 'import app.b\n', 'backend/app/b.py': 'import app.a\n' }, ['backend/app']],
-    ['scripts side by side', { 'tools/a.py': 'import b\n', 'tools/b.py': 'import a\n' }, ['tools']],
   ])('finds a circle through %s', (_name, list, args) => {
     const j = py(list as Record<string, string>, '--json', ...args).json();
     expect(j.fileCycles.all.count).toBe(1);
@@ -595,9 +594,28 @@ describe('measure.mjs on Python (v1.9.1)', () => {
     expect(t).toMatch(/^file-level circular imports \(type-only imports left out\): 1$/m);
     expect(t).toMatch(/^pick: none — .*through a package's own __init__\.py/m);
   });
-  it('says when import-linter would not see the loop, because a folder has no __init__.py', () => {
-    const t = py({ 'app/__init__.py': '', 'app/a.py': 'from app.ns.b import x\n', 'app/ns/b.py': 'import app.a\n' }, 'app').out;
-    expect(t).toMatch(/^pick: import-linter — .*skips folders without an __init__\.py: app\/ns/m);
+  it.each([
+    ['scripts side by side', { 'tools/a.py': 'import b\n', 'tools/b.py': 'import a\n' }, ['tools']],
+    ['a folder without __init__.py', { 'app/__init__.py': '', 'app/sub/a.py': 'import app.sub.b\n', 'app/sub/b.py': 'import app.sub.a\n' }, ['app']],
+    ['a member without __init__.py', { 'app/__init__.py': '', 'app/a.py': 'from app.ns.b import x\n', 'app/ns/b.py': 'import app.a\n' }, ['app']],
+    ['two packages', { 'app/__init__.py': '', 'app/a.py': 'import lib.b\n', 'lib/__init__.py': '', 'lib/b.py': 'import app.a\n' }, ['app', 'lib']],
+  ])('reports a loop that import-linter cannot see without recommending it: %s', (_name, list, args) => {
+    const j = py(list as Record<string, string>, '--json', ...args).json();
+    expect(j.folderLoops).toHaveLength(1);
+    expect(j.pick.pick).toBe('none');
+    expect(j.pick.reason).toMatch(/1 loop.*cleanup\.md.*import-linter would not see/);
+  });
+  it('a mistyped option still stops it, and a failed side is said first', () => {
+    const setup = write({ 'src/a.ts': 'x\n', 'src/b.py': 'x = 1\n' });
+    const bad = measure(null, ['--ts-config', 'nope.json', 'src'], setup);
+    expect(bad.code).toBe(2);
+    expect(bad.out).toContain('nope.json: no such file');
+    const r = py({ 'src/a.ts': 'x\n', 'src/b.py': 'x = 1\n', 'node_modules/.bin/depcruise': 'not runnable' }, 'src');
+    expect(r.out).toMatch(/^TypeScript\/JavaScript: not measured/);
+  });
+  it('counts an import of an ignored file as left out, not as a package', () => {
+    const list = { 'app/a.py': 'import app.gen.x\n', 'app/gen/x.py': '' };
+    expect(py(list, '--json', '--ignore', 'app/gen', 'app').json().unresolved).toMatchObject({ local: { count: 1 }, packages: 0 });
   });
   it('a real circle inside a package named like a standard module is seen', () => {
     const j = py({ 'profile/__init__.py': '', 'profile/a.py': 'from profile.b import f\n', 'profile/b.py': 'import profile.a\n' }, '--json', 'profile').json();
