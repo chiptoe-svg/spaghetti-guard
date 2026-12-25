@@ -505,7 +505,7 @@ describe('measure.mjs reports the mess that is not in the imports (v1.9)', () =>
   });
 });
 
-describe('measure.mjs on Python (v1.91)', () => {
+describe('measure.mjs on Python (v1.9.1)', () => {
   const write = (list: Record<string, string>) => (d: string) => {
     for (const [f, c] of Object.entries(list)) {
       mkdirSync(path.dirname(path.join(d, f)), { recursive: true });
