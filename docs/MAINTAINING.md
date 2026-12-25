@@ -16,6 +16,7 @@ v1.8 made the repo self-contained: `npm test` runs `dev/test.mjs`, which builds 
 
 ## Decided, with reasons (reopen only with new evidence)
 
+- **Limits keep their own list, not eslint-seatbelt's** (0.1.3, run 2026-12-25 with ESLint 10.17.0 and `SEATBELT_FROZEN=1`). It counts violations per file and rule, so these all passed: a listed file growing from 30 to 60 lines; a listed `pg` import swapped for `axios`, because both boundaries use the same ESLint rule; a deleted file's entry reused by a new file; a number added to the list by hand; and new violations after `SEATBELT_INCREASE=ALL`. It did block new files over a limit, new imports, a renamed file and a deleted list. Using it would replace only the counting: the comparison with git, the hooks and the settings would still be ours. Worth borrowing: it lowers its numbers by itself when code improves, while ours waits for `--update`.
 - **No default layer for unknown modules:** it would let new code land on the wrong layer, which `unmapped-module` exists to stop.
 - **No "this loop comes only from grouping" message:** in the first repo nearly the whole real 32-module loop had no file-level circle under it, yet took about 19 commits to remove.
 - **Type-only imports still count** as violations; they are labeled, not exempt.

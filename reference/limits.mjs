@@ -14,7 +14,7 @@
 // ESLint's stock rules do the detecting. Its own list (bulk suppressions) is not used, because
 // (run on ESLint 10.17.0, 2026-12-24) it counts violations, not lines: a listed file grew from
 // 21 lines to 52 and still passed. Rerunning --suppress-all absorbs new violations, and a
-// renamed file loses its entry.
+// renamed file loses its entry. eslint-seatbelt 0.1.3 was tried too: see docs/MAINTAINING.md.
 // One file on purpose: the hooks copy it out of the index or the pushed commit and run the copy.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';

@@ -211,6 +211,17 @@ describe('the list may only shrink', () => {
     const r = repo();
     r.git('rm', '-q', 'src/big.ts');
     expect(r.commit().out).toContain('listed file is gone: src/big.ts');
+    r.limits('--update');
+    expect(r.commit().code).toBe(0);
+    r.put('src/big.ts', lines(30));
+    expect(r.commit().out).toContain('file-too-long src/big.ts: 30 lines of code, the limit is 20');
+  });
+  it('a listed use of one boundary does not cover a use of another in the same file', () => {
+    const r = repo();
+    r.put('src/old.ts', "export const o = () => fetch('/x');\n");
+    const c = r.commit();
+    expect(c.out).toContain('boundary network src/old.ts:1');
+    expect(c.code).not.toBe(0);
   });
 });
 
