@@ -1,0 +1,83 @@
+# Limits: file size, function size, package boundaries
+
+**In trial for v1.10.** Split the worst file first ([splitting.md](splitting.md)); a size check is hard to live with before that.
+
+For TypeScript and JavaScript. Needs no layer table, works on a flat repo, and stacks with any pick above, **none** included. It fits when `measure.mjs` reports long files that change often, or a database package used in several places. Not for a repo that is mostly Python.
+
+- **Boundaries:** only the named folders may import a package, use a global such as `fetch`, or read `process.env`.
+- **Size:** files and functions over a limit, and listed ones that keep growing. Blank lines and comments do not count, nor, for functions, lines that hold only template text.
+- **A "where things go" section** in CLAUDE.md, written from the same settings, so an agent knows the rules before it writes.
+
+ESLint's stock rules detect; `limits.mjs` keeps the list of what is there today. The repo's own ESLint config is neither read nor changed.
+
+## How firm: a level for each rule
+
+| Preset | Boundaries | New oversized file | New oversized function | Growth of a listed one |
+|---|---|---|---|---|
+| `advise` | warn | warn | warn | warn |
+| `balanced` (default) | block | warn | warn | warn |
+| `strict` | block | block | block | warning at commit, refused at push |
+
+`levels` in the settings takes a preset name, or an object such as `{ "newFile": "block" }` for single rules (`boundaries`, `newFile`, `newFunction`, `growth`; the rest stay as in `balanced`). A boundary can have its own `level`. If one rule gets in the way, turn down that rule, not the preset. Loosening a level prints a notice, because the owner must approve it.
+
+Boundaries are clear-cut and fired seldom in the trials, so they block. Size is a judgment: in the trials, growth of files that were already huge fired on a third to two thirds of all changes, and a gate like that gets bad splits or `--no-verify`.
+
+## Set it up
+
+1. **Agree on the settings with the owner.** Copy `reference/limits.config.json` to the repo root and edit it:
+   - `folders`: where the code is (`.` for the whole repo). `ignore`: generated or vendored code, by path.
+   - `boundaries`: delete the examples and keep what is true here. **Start with one**, usually the database. Each needs `name`, `only` (folders or files) and at least one of `packages`, `globals`, `env: true`. `why` ends up in the message. `env: true` was too noisy in the first trial app.
+   - `maxFileLines`, `maxFunctionLines`: 500 and 100 are judgment, not measured optima. Leave one out to switch it off. `noFunctionLimit`: files where long functions are normal, such as route lists.
+   - `growthAllowance`: how far a listed file or function may stand above its listed number before it counts as growth. The number never rises, so this is spent once.
+   - `places`: one line per folder on what belongs there.
+2. **Copy** `reference/limits.mjs` to `scripts/arch/` and `reference/hooks/limits-gate.sh` to the hook folder (`chmod +x`). Add `eslint` (9 or later) and `typescript-eslint` as devDependencies if the repo lacks them.
+3. **Forecast, then choose:** `node scripts/arch/limits.mjs --replay` runs the last 100 changes on the main line through the rules and prints how often each would have fired and what each preset would have refused. It needs only the settings, and takes a minute or so. Show the owner. A rule that fires often should warn. A rule that never fired is harmless to block, but nothing in this repo shows it is needed. With fewer than 50 changes it does not judge.
+4. **Create the list:** `node scripts/arch/limits.mjs --update --init`. If nearly everything is listed, the settings are wrong: change them and run it again (allowed until the list is committed).
+5. **Write the section:** `node scripts/arch/limits.mjs --guide` (or `--guide AGENTS.md`).
+6. **Call it from the hooks,** right after the `#!` line and before anything that can `exit 0`:
+   - `pre-commit` and `pre-merge-commit`: `"$(dirname "$0")/limits-gate.sh" commit || exit 1`
+   - `pre-push`, which has to hand git's input on to whatever follows:
+
+     ```sh
+     refs=$(cat)
+     printf '%s\n' "$refs" | "$(dirname "$0")/limits-gate.sh" push "$1" || exit 1
+     exec <<REFS
+     $refs
+     REFS
+     ```
+   - If a hook does not exist, create it with `#!/bin/sh` and that line, and `chmod +x` it. `core.hooksPath` must point at the folder in every clone ([layers.md](layers.md), Setup, step 5). With `ignore-scripts=true` in `.npmrc`, npm skips the `prepare` script that sets it: run `git config core.hooksPath <folder>` by hand in each clone. `limits.mjs`, run by hand, says so when a clone does not call the hook.
+7. **Commit** the settings, list, script, hooks and section together.
+8. **Prove it:** add a forbidden import, commit, and see it refused. Undo it.
+9. **CI, if any:** `node scripts/arch/limits.mjs --commit HEAD --base origin/main`, with enough history for a merge base.
+
+## Working with it
+
+- After making something smaller, run `node scripts/arch/limits.mjs --update` and stage the list, which locks the gain in.
+- Changing settings: edit, run `--update`, commit both. For a rule that blocks, only code that was already committed can enter the list, so new code and the settings that would excuse it cannot arrive together.
+- `node scripts/arch/limits.mjs --log` says what the hooks warned about and refused in this clone, and how much of it was fixed since. The log is in the `.git` folder and is never committed.
+- A warning is printed when a commit or push touches the file. Run by hand, the check shows all of them.
+- It took 1 to 2 seconds a commit in the trial apps (90 and 133 files) and about 5 on 385 files.
+
+## What it does not stop
+
+`--no-verify` on push, `core.hooksPath` overrides and an unstaged edit to the hook file, as for the layer gate ([layers.md](layers.md)). Also:
+- whatever only warns;
+- a commit that changes `limits.mjs` or the settings: it is judged by the changed version, with a notice at commit and at push;
+- access through a wrapper: if `src/db` exports a raw connection, anyone may use it;
+- network calls inside a package that is not named; aliases (`const p = process`, `import * as p from 'node:process'`); a `createRequire` result under an unusual name; package.json `imports` and npm aliases; paths built at run time;
+- tests, `.d.ts`, `.min.js`, `.vue` and `.svelte` files. Renaming a listed file to a test name takes it out, with a notice;
+- code written as text inside a template: only the file limit sees it;
+- a function that shrank making room for a renamed or unnamed one in the same file, until `--update`;
+- code split badly, or lines joined, to get under a limit. Read the change.
+
+Not tried on a monorepo.
+
+## When it speaks
+
+| Message | What to do |
+|---|---|
+| `warning:` before any of these | It did not stop the commit. Act on it now, or tell the owner why not. |
+| `file-too-long` / `function-too-long` | Put the new code in its own file or function, or move something out first. Split where the subject changes, not where the count runs out ([splitting.md](splitting.md)). |
+| `boundary <name>` | Put the call in a folder the message names and import that. |
+| `list grown` / `listed file renamed` / `is gone` | Never add to the list by hand. After a rename or deletion, stage it, run `node scripts/arch/limits.mjs --update` and stage the list. |
+| `!!! ... the owner must approve this` | Not a block. Tell the owner. |

@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.10 (unreleased, in trial)
+
+Limits with a level for each rule (issues #4 to #10). See `limits.md`; the reasons are in `docs/ROADMAP.md`.
+
+- `reference/limits.mjs`, `hooks/limits-gate.sh`, `limits.config.json`: package boundaries, and size limits for files and functions, each set to block or warn. Presets: `advise`, `balanced` (default: boundaries block, size warns), `strict`.
+- `--replay` forecasts from the repo's own history. It judges no rule on fewer than 50 changes, and does not take "never fired" as a reason to block.
+- `--log` says what was warned about and refused in this clone, and how much of it was fixed since.
+- `--guide` writes a "Where things go" section for CLAUDE.md, AGENTS.md or GEMINI.md.
+- Existing ratchet tools (ESLint suppressions, eslint-seatbelt, Betterer) were tried and not used: `docs/MAINTAINING.md`.
+- Not yet done: the trial, and the independent review a release needs.
+
 ## v1.9 (unreleased)
 
 Finding and splitting long files. No change to the checker or the hooks.

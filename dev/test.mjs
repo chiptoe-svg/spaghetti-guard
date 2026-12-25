@@ -14,7 +14,7 @@ const REF = path.join(REPO, 'reference');
 const args = process.argv.slice(2).filter((a) => a !== '--keep');
 const keep = process.argv.includes('--keep');
 
-const missing = ['vitest', 'depcruise', 'tsc'].filter((b) => !existsSync(path.join(REPO, 'node_modules/.bin', b)));
+const missing = ['vitest', 'depcruise', 'tsc', 'eslint'].filter((b) => !existsSync(path.join(REPO, 'node_modules/.bin', b)));
 if (missing.length > 0) {
   console.error(`not installed: ${missing.join(', ')}. Run npm ci first.`);
   process.exit(2);
@@ -23,11 +23,11 @@ if (missing.length > 0) {
 /** Lay reference/ out in `dir` as an adopting repo has it. */
 function assemble(dir) {
   const put = (from, to) => cpSync(path.join(REF, from), path.join(dir, to), { recursive: true });
-  for (const f of ['layers.cjs', 'module-graph.mjs', 'check-deps.mjs', 'graph.mjs', 'measure.mjs']) put(f, `scripts/arch/${f}`);
+  for (const f of ['layers.cjs', 'module-graph.mjs', 'check-deps.mjs', 'graph.mjs', 'measure.mjs', 'limits.mjs']) put(f, `scripts/arch/${f}`);
   put('dependency-cruiser.cjs', '.dependency-cruiser.cjs');
   put('tests', 'tests/arch');
   mkdirSync(path.join(dir, '.githooks'));
-  for (const f of ['layer-gate.sh', 'pre-merge-commit', 'pre-push']) put(`hooks/${f}`, `.githooks/${f}`);
+  for (const f of ['layer-gate.sh', 'limits-gate.sh', 'pre-merge-commit', 'pre-push']) put(`hooks/${f}`, `.githooks/${f}`);
   const snippet = readFileSync(path.join(REF, 'hooks/pre-commit-snippet.sh'), 'utf8');
   writeFileSync(
     path.join(dir, '.githooks/pre-commit'),

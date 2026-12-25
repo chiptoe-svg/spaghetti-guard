@@ -2,7 +2,7 @@
 // its own table, its own alias and a different test-file pattern. Only the TABLE is swapped in
 // layers.cjs, which is all layers.md tells an adopting repo to edit, so these tests hold
 // whatever table this repo uses.
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -102,5 +102,43 @@ describe('the gate on a src/ layout with its own table', () => {
     expect(g.code, g.out).toBe(0);
     const md = readFileSync(path.join(dir, 'arch-graph.md'), 'utf8');
     for (const n of ['Core', 'Store', 'Features', 'Screens']) expect(md).toContain(n);
+  });
+
+  it.runIf(existsSync(path.join(ROOT, 'scripts/arch/limits.mjs')) && existsSync(path.join(ROOT, 'node_modules/eslint')))('shares its hooks with the limits check, wired the way limits.md says; both still block a push', () => {
+    const { dir, git, write } = srcRepo();
+    const call = (mode: string) => `"$(dirname "$0")/limits-gate.sh" ${mode} || exit 1\n`;
+    const hook = (name: string, lines: string) => {
+      const p = path.join(dir, '.githooks', name);
+      writeFileSync(p, readFileSync(p, 'utf8').replace(/^(#!.*\n)/, (first) => first + lines));
+    };
+    hook('pre-commit', call('commit'));
+    hook('pre-merge-commit', call('commit'));
+    hook('pre-push', `refs=$(cat)\nprintf '%s\\n' "$refs" | ${call('push "$1"')}exec <<REFS\n$refs\nREFS\n`);
+    write('limits.config.json', '{ "levels": "strict", "folders": ["src"], "maxFileLines": 20 }\n');
+    const run = (...a: string[]) => spawnSync('node', ['scripts/arch/limits.mjs', ...a], { cwd: dir, encoding: 'utf8' });
+    expect(run('--update', '--init').status).toBe(0);
+    expect(run('--guide').status).toBe(0);
+    expect(readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).toContain('0: Core, `src/core`');
+    git('add', '-A');
+    const c = git('commit', '-q', '-m', 'limits');
+    expect(c.code, c.out).toBe(0);
+    const bare = mkdtempSync(path.join(tmpdir(), 'src-app-bare-'));
+    dirs.push(bare);
+    spawnSync('git', ['init', '-q', '--bare', bare]);
+    git('remote', 'add', 'origin', bare);
+    const ok = git('push', '-q', '-u', 'origin', 'main');
+    expect(ok.code, ok.out).toBe(0);
+    for (const [branch, file, code, message] of [
+      ['size', 'src/ui/long.ts', Array.from({ length: 21 }, (_, i) => `export const a${i} = ${i};\n`).join(''), 'file-too-long src/ui/long.ts'],
+      ['layer', 'src/core/up.ts', "import { row } from '~/store/rows';\nexport const u = row;\n", 'no-upward-L0 src/core/up.ts'],
+    ] as const) {
+      git('switch', '-q', '-c', branch, 'main');
+      write(file, code);
+      expect(git('commit', '-q', '-m', branch).out).toContain(message);
+      git('commit', '-q', '--no-verify', '-m', branch);
+      const p = git('push', '-q', 'origin', branch);
+      expect(p.out).toContain(message);
+      expect(p.code).not.toBe(0);
+    }
   });
 });
