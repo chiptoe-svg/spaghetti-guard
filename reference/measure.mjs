@@ -4,17 +4,21 @@
 // It cruises the folders with dependency-cruiser (the repo's own node_modules/.bin/depcruise,
 // else a pinned one through npx) or reads a saved `--output-type json` cruise (--from), then
 // reports the numbers SKILL.md asks for and the pick from its table (first row that fits).
+// Python files are read by measure_python.py, next to this file, with the machine's python3.
 // Standalone on purpose: plain Node ESM, node: imports only, so it can be copied into any repo.
-// Exit 0 with a report, 2 when it could not measure (no folders, a depcruise error, zero modules).
+// Exit 0 with a report, 2 when it could not measure (no folders, a depcruise error, zero modules, no python3).
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const CODE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const COMPONENT = /\.(?:vue|svelte)$/;
 // Test files, left out by default: the gate does not check them either.
 const TEST = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:^|\/)(?:__tests__|__mocks__)\//;
+const PY_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test|conftest)\.py$|(?:^|\/)tests?\//;
+const PY_GENERATED = /_pb2(?:_grpc)?\.py$/;
 const FEW_FILES = 50; // "under about 50 files"
 const FEW_FOLDERS = 5; // "under about 5 folders that hold code" / "5 or more code folders"
 const MAX_FILE_LINES = 500; // where a file counts as long (judgment)
@@ -22,6 +26,35 @@ const DATABASES = new Set([
   'pg', 'postgres', 'mysql', 'mysql2', 'better-sqlite3', 'sqlite3', 'node:sqlite', 'mongodb', 'mongoose', 'redis', 'ioredis',
   '@prisma/client', 'drizzle-orm', 'kysely', 'knex', 'typeorm', 'sequelize', '@supabase/supabase-js', '@libsql/client',
 ]);
+const PY_DATABASES = new Set([
+  'sqlite3', 'psycopg', 'psycopg2', 'asyncpg', 'pymysql', 'MySQLdb', 'aiomysql', 'pymongo', 'motor', 'redis', 'sqlalchemy',
+  'sqlmodel', 'peewee', 'aiosqlite', 'duckdb', 'supabase', 'oracledb', 'pyodbc',
+]);
+/** What differs between the two languages. `read` turns a file into its size and functions. */
+const JS = {
+  name: 'TypeScript/JavaScript',
+  code: CODE,
+  test: TEST,
+  leaveOut: /\.min\.[cm]?js$/, // minified: somebody else's
+  databases: DATABASES,
+  packageOf: (spec) => spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/'),
+  network: /(?<![\w$.])(?:(?:globalThis|window|self)\.)?fetch\(/,
+  env: /\bprocess\.env\b|\bimport\.meta\.env\b/,
+  networkName: 'mention fetch(',
+  envName: 'process.env',
+};
+const PYTHON = {
+  name: 'Python',
+  code: /\.py$/,
+  test: PY_TEST,
+  leaveOut: PY_GENERATED,
+  databases: PY_DATABASES,
+  packageOf: (spec) => spec.split('.')[0],
+  network: /\b(?:requests|httpx|aiohttp|urllib\.request)\b/,
+  env: /\bos\.(?:environ|getenv)\b/,
+  networkName: 'mention requests, httpx, aiohttp or urllib.request',
+  envName: 'os.environ or os.getenv',
+};
 const MAX_FUNCTION_LINES = 100; // likewise
 const RECENT_COMMITS = 500; // enough to rank files in a busy repo
 const SPREAD_FILES = 3; // on a flat repo: a database package in this many files is spread (judgment)
@@ -126,22 +159,57 @@ function workspaces() {
   return null;
 }
 
-/** .py files under the current folder, skipping installs, builds and dot folders. */
-function pythonFiles(ignored, dir = '.') {
-  let n = 0;
+/** Files under `dir` with a matching name, skipping installs, builds and dot folders. */
+function filesUnder(dir, wanted, ignored = () => false) {
+  const out = [];
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch {
-    return 0;
+    return out;
   }
   for (const e of entries) {
-    if (ignored(path.posix.join(dir, e.name))) continue;
+    const f = path.posix.join(dir, e.name);
+    if (ignored(f)) continue;
     if (e.isDirectory()) {
-      if (!e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) n += pythonFiles(ignored, path.posix.join(dir, e.name));
-    } else if (e.isFile() && e.name.endsWith('.py')) n++;
+      if (!e.name.startsWith('.') && !SKIP_DIRS.has(e.name) && !existsSync(path.join(f, 'pyvenv.cfg'))) out.push(...filesUnder(f, wanted, ignored));
+    } else if (e.isFile() && wanted.test(e.name)) out.push(f);
   }
-  return n;
+  return out;
+}
+
+/** Read Python files with Python itself (measure_python.py parses them; it runs nothing). */
+function readPythonFiles(files, folders) {
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'measure_python.py');
+  if (!existsSync(script)) throw new Fail('measure_python.py is missing next to measure.mjs; copy both');
+  for (const cmd of ['python3', 'python']) {
+    const r = spawnSync(cmd, ['-I', script], { encoding: 'utf8', input: JSON.stringify({ files, folders }), maxBuffer: 1 << 30 });
+    if (r.error?.code === 'ENOENT') continue;
+    if (r.status !== 0) throw new Fail(`could not read the Python files (${cmd}): ${(r.stderr || r.error?.message || '').trim().split('\n').slice(-3).join('\n')}`);
+    return JSON.parse(r.stdout);
+  }
+  throw new Fail('python3 was not found, so the Python files were not measured');
+}
+
+/** Everything about the Python files in `folders`, in the same shape as the TS/JS part. */
+function measurePython(files, folders, opts) {
+  const got = readPythonFiles(files, folders);
+  const m = measureGraph(got, folders, { ...opts, lang: PYTHON, read: (f) => ({ lines: got.files[f].lines, functions: got.files[f].functions.map((x) => ({ file: f, ...x })) }) });
+  const broken = files.filter((f) => got.files[f].error && !PY_TEST.test(f));
+  return { language: PYTHON.name, ...m, unparsed: { version: got.version, count: broken.length, examples: broken.slice(0, 3) }, pick: pickPython(m) };
+}
+
+/** The Python rows of the table in SKILL.md. */
+function pickPython(m) {
+  const loops = m.folderLoops.length;
+  const circles = m.fileCycles.withoutTypeOnly.count;
+  if (m.unresolved.local.count > 0) {
+    return { pick: 'undecided', row: 'not measured', reason: `${m.unresolved.local.count} local imports could not be found, so circles may be missing; give every source folder (the ones above each package too) and measure again` };
+  }
+  if (loops > 0 || circles > 0) {
+    return { pick: 'import-linter', row: 'Python with a loop', reason: `${loops} loop(s) between top-level packages and ${circles} circle(s) between files: see "Python: import-linter" in SKILL.md; try breaking them first (cleanup.md)` };
+  }
+  return { pick: 'none', row: 'Python without a loop', reason: 'no import loop. import-linter still fits if the owner can name layers that must hold' };
 }
 
 /**
@@ -259,7 +327,7 @@ const adjacencyOf = (pairs) => {
   return adj;
 };
 
-function measureGraph(json, folders, { withTests = false, ignored = () => false } = {}) {
+function measureGraph(json, folders, { withTests = false, ignored = () => false, lang = JS, read = null } = {}) {
   const byRoot = new Map(); // source folder -> code files
   let testFilesLeftOut = 0;
   let skippedComponentFiles = 0;
@@ -272,8 +340,8 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false 
       skippedComponentFiles++;
       continue;
     }
-    if (!CODE.test(m.source) || /\.min\.[cm]?js$/.test(m.source)) continue; // minified: somebody else's
-    if (!withTests && TEST.test(m.source)) {
+    if (!lang.code.test(m.source) || lang.leaveOut.test(m.source)) continue;
+    if (!withTests && lang.test.test(m.source)) {
       testFilesLeftOut++;
       continue;
     }
@@ -281,7 +349,7 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false 
     byRoot.get(root).push(m.source);
   }
   if (byRoot.size === 0) {
-    throw new Fail(`no TS/JS file was cruised inside ${folders.join(', ')}: not a TS/JS repo, or the wrong folders`);
+    throw new Fail(`no ${lang === JS ? 'TS/JS file was cruised' : 'Python file to measure'} inside ${folders.join(', ')}: ${lang === JS ? 'not a TS/JS repo, or ' : 'only tests or generated files, or '}the wrong folders`);
   }
   const roots = groupingRoots(byRoot);
   const code = new Map(); // file -> top-level folder
@@ -344,7 +412,7 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false 
 
   return {
     files: files.length,
-    limits: measureLimits(json, files, flattest.share > 0.5),
+    limits: measureLimits(json, files, flattest.share > 0.5, lang, read),
     testFilesLeftOut,
     skippedComponentFiles,
     unresolved: { local: { count: unresolvedLocal.length, examples: unresolvedLocal.slice(0, 5) }, packages: unresolvedPackages },
@@ -483,11 +551,11 @@ function readWithTypescript(ts, file, text) {
  * how far database packages, fetch and process.env are spread (the last two by a text search).
  * `flat`: most files sit in one folder, so a folder count says nothing and files are counted.
  */
-function measureLimits(json, files, flat) {
+function measureLimits(json, files, flat, lang, readPython) {
   const code = new Set(files);
   const spreadOf = (list) => ({ files: list.length, folders: new Set(list.map((f) => path.posix.dirname(f))).size });
   const sizes = [];
-  const ts = loadTypescript();
+  const ts = lang === JS ? loadTypescript() : null;
   const functions = [];
   const text = { fetch: [], env: [] };
   for (const file of files) {
@@ -497,20 +565,19 @@ function measureLimits(json, files, flat) {
     } catch {
       continue; // a saved cruise (--from) of files that are not here
     }
-    const read = ts ? readWithTypescript(ts, file, t) : { code: codeLines(t), functions: [] };
-    sizes.push({ file, lines: read.code.size });
+    const read = readPython ? readPython(file) : ts ? readWithTypescript(ts, file, t) : { code: codeLines(t), functions: [] };
+    sizes.push({ file, lines: read.lines ?? read.code.size });
     functions.push(...read.functions.filter((f) => f.lines > MAX_FUNCTION_LINES));
-    if (/(?<![\w$.])(?:(?:globalThis|window|self)\.)?fetch\(/.test(t)) text.fetch.push(file);
-    if (/\bprocess\.env\b|\bimport\.meta\.env\b/.test(t)) text.env.push(file);
+    if (lang.network.test(t)) text.fetch.push(file);
+    if (lang.env.test(t)) text.env.push(file);
   }
   const users = new Map(); // database package -> files with a value import of it
   for (const m of json.modules) {
     if (!code.has(m.source)) continue;
     for (const d of m.dependencies ?? []) {
       if ((d.dependencyTypes ?? []).includes('type-only') || typeof d.module !== 'string') continue;
-      const seg = d.module.split('/');
-      const name = seg.slice(0, d.module.startsWith('@') ? 2 : 1).join('/');
-      if (!DATABASES.has(name)) continue;
+      const name = lang.packageOf(d.module);
+      if (!lang.databases.has(name)) continue;
       if (!users.has(name)) users.set(name, new Set());
       users.get(name).add(m.source);
     }
@@ -537,7 +604,7 @@ function measureLimits(json, files, flat) {
   const withChanges = (x) => (recent?.counts ? { ...x, changes: recent.counts.get(x.file) ?? 0 } : x);
   const largest = sizes.slice(0, 5).map(withChanges);
   const overLimit = sizes.filter((x) => x.lines > MAX_FILE_LINES).map(withChanges);
-  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, shallow: recent?.shallow ?? false, largest, overLimit, functions: ts && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest };
+  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, shallow: recent?.shallow ?? false, largest, overLimit, functions: (ts || readPython) && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest };
 }
 
 /** How many of the last commits touched each file, or null outside a git repo. Merges are left out. */
@@ -554,7 +621,7 @@ function recentChanges() {
   return { commits: spawnSync('git', ['rev-list', '--count', '--no-merges', `--max-count=${RECENT_COMMITS}`, 'HEAD'], { encoding: 'utf8' }).stdout.trim() * 1, counts };
 }
 
-function limitsText(l, python) {
+function limitsText(l, lang) {
   const at = (s) => plural(s.files, 'file') + (l.flat ? '' : ` in ${plural(s.folders, 'folder')}`);
   const lines = [];
   if (l.over === null) lines.push('file sizes: not read (the files are not here)');
@@ -570,17 +637,15 @@ function limitsText(l, python) {
     for (const f of l.functions.largest) lines.push(`  ${f.file}:${f.line} ${f.name}: ${f.lines}`);
   } else if (l.over !== null) lines.push('function sizes: not read (typescript is not installed here, or this version cannot be used); without it, line counts can be off in JSX');
   for (const d of l.spread.databases) lines.push(`database package ${d.package}: imported by ${at(d)}`);
-  lines.push(`files that mention fetch(: ${at(l.spread.fetch)}; process.env: ${at(l.spread.env)} (a text search, for information: not used for "also:")`);
+  lines.push(`files that ${lang.networkName}: ${at(l.spread.fetch)}; ${lang.envName}: ${at(l.spread.env)} (a text search, for information: not used for "also:")`);
   const long = l.functions?.over ? `${plural(l.functions.over, 'function')} over ${l.functions.maxFunctionLines} lines` : '';
   const why = [];
   if (l.suggest.includes('split')) why.push(`long files — ${l.over} over ${l.maxFileLines} lines${long ? ` (and ${long})` : ''}; splitting.md says which to split and how, starting with the ones changed most often`);
   if (l.suggest.includes('one rule')) {
-    why.push(`database access — ${l.spread.databases.filter((d) => d.spread).map((d) => `${d.package} in ${l.flat ? plural(d.files, 'file') : plural(d.folders, 'folder')}`).join(', ')}; "One rule" in SKILL.md can keep it in one place`);
+    why.push(`database access — ${l.spread.databases.filter((d) => d.spread).map((d) => `${d.package} in ${l.flat ? plural(d.files, 'file') : plural(d.folders, 'folder')}`).join(', ')}; ${lang === JS ? '"One rule"' : '"Python"'} in SKILL.md can keep it in one place`);
   }
   let also;
-  const py = `this repo is mostly Python (${plural(python, 'file')}), and sizes and database spread were read only from the TS/JS files`;
-  if (why.length > 0) also = `also: ${why.join('. Also: ')}${python > 0 ? `. Note: ${py}` : ''}`; // on top of any pick above
-  else if (python > 0) also = `also: not measured — ${py}`;
+  if (why.length > 0) also = `also: ${why.join('. Also: ')}`; // on top of any pick above
   else if (l.over === null) also = 'also: not measured — the files are not here, only a saved graph';
   // Long functions alone are a weak sign: in the trials about half were route lists or templates.
   else if (long) also = `also: nothing pressing; no long file or spread database package seen, but ${long}. Read them: one that does several jobs is worth splitting, a list of routes is not`;
@@ -646,15 +711,29 @@ function pick(m, ws) {
 
 const HAND_CHECK =
   'Not judged here, check by hand: whether the real boundary is a process call (subprocess or HTTP) rather than an import (then: none); ' +
-  'the Python rows; and whether there is one boundary that must hold (then: one rule).';
+  'whether Python has layers worth naming; and whether there is one boundary that must hold (then: one rule).';
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 function text(r) {
   const lines = [];
-  const pct = (x) => `${Math.round(x * 100)}%`;
-  lines.push(`TS/JS files: ${r.files}${r.workspaces ? `; workspace packages: yes (${r.workspaces})` : '; workspace packages: none'}; Python files: ${r.pythonFiles}`);
   for (const p of r.ignoredNothing) lines.push(`--ignore ${p} matched nothing: give the path from the repo root, such as src/generated`);
+  if (r.python) lines.push('== TypeScript/JavaScript ==');
+  lines.push(...partText(r, r));
+  if (r.python) lines.push('', '== Python ==', ...(r.python.failed ? [`not measured: ${r.python.failed}`] : partText(r.python, r)));
+  if (r.pythonOutside > 0) lines.push(`${plural(r.pythonOutside, 'Python file')} outside the given folders: not measured; add their folder to include them`);
+  lines.push(HAND_CHECK);
+  return `${lines.join('\n')}\n`;
+}
+
+/** The report for one language. */
+function partText(r, whole) {
+  const lines = [];
+  const python = r.language === PYTHON.name;
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  if (python) lines.push(`Python files: ${r.files}`);
+  else lines.push(`TS/JS files: ${r.files}${r.workspaces ? `; workspace packages: yes (${r.workspaces})` : '; workspace packages: none'}; Python files: ${whole.pythonFiles}`);
+  if (r.unparsed?.count > 0) lines.push(`files that could not be parsed by Python ${r.unparsed.version} (lines counted roughly, imports not read): ${r.unparsed.count}, e.g. ${r.unparsed.examples.join(', ')}`);
   lines.push(`test files left out: ${r.testFilesLeftOut}${r.testFilesLeftOut > 0 ? ' (the gate does not check them; --with-tests counts them)' : ''}`);
   if (r.skippedComponentFiles > 0) lines.push(`.vue/.svelte files not measured: ${r.skippedComponentFiles}`);
   lines.push(`local imports that could not be resolved: ${r.unresolved.local.count}${r.unresolved.packages > 0 ? ` (plus ${r.unresolved.packages} package subpath(s), left out)` : ''}`);
@@ -682,13 +761,12 @@ function text(r) {
     if (byWeight.length > EDGES_SHOWN) lines.push(`    ... and ${byWeight.length - EDGES_SHOWN} more edges (full list in --json)`);
   }
   lines.push('upward imports: not measured (they need a layer table; none is invented here)');
-  const limits = limitsText(r.limits, r.pythonFiles > r.files ? r.pythonFiles : 0);
+  const limits = limitsText(r.limits, python ? PYTHON : JS);
   lines.push(...limits.lines);
   lines.push('');
   lines.push(`pick: ${r.pick.pick} — ${r.pick.reason}`);
   lines.push(limits.also);
-  lines.push(HAND_CHECK);
-  return `${lines.join('\n')}\n`;
+  return lines;
 }
 
 function main(argv) {
@@ -697,17 +775,41 @@ function main(argv) {
     process.stdout.write(`${USAGE}\n`);
     return;
   }
-  const json = opts.from ? parseGraph(readFrom(opts.from), opts.from) : cruise(opts.folders, opts.tsConfig);
   const hit = new Set();
   const ignored = (f) => {
     const p = opts.ignore.find((x) => f === x || f.startsWith(`${x}/`));
     if (p !== undefined) hit.add(p);
     return p !== undefined;
   };
-  const m = measureGraph(json, opts.folders, { withTests: opts.withTests, ignored });
-  const ws = workspaces();
-  const python = pythonFiles(ignored);
-  const report = { sourceFolders: opts.folders, ignoredNothing: opts.ignore.filter((p) => !hit.has(p)), ...m, workspaces: ws, pythonFiles: python, pick: pick(m, ws), handCheck: HAND_CHECK };
+  const allPython = filesUnder('.', PYTHON.code, ignored);
+  const inside = allPython.filter((f) => rootOf(f, opts.folders) !== null);
+  const hasJs = opts.from !== null || opts.folders.some((f) => filesUnder(f, CODE, ignored).length > 0);
+  const how = { withTests: opts.withTests, ignored };
+  let part;
+  let python = null;
+  if (hasJs || inside.length === 0) {
+    const json = opts.from ? parseGraph(readFrom(opts.from), opts.from) : cruise(opts.folders, opts.tsConfig);
+    const ws = workspaces();
+    const m = measureGraph(json, opts.folders, how);
+    part = { language: JS.name, ...m, workspaces: ws, pick: pick(m, ws) };
+    if (inside.length > 0) {
+      try {
+        python = measurePython(inside, opts.folders, how);
+      } catch (e) {
+        if (!(e instanceof Fail)) throw e;
+        python = { failed: e.message }; // the TS/JS part still stands
+      }
+    }
+  } else part = measurePython(inside, opts.folders, how);
+  const report = {
+    sourceFolders: opts.folders,
+    ignoredNothing: opts.ignore.filter((p) => !hit.has(p)),
+    ...part,
+    pythonFiles: allPython.length,
+    pythonOutside: allPython.length - inside.length,
+    python,
+    handCheck: HAND_CHECK,
+  };
   process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : text(report));
 }
 

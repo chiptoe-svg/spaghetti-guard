@@ -54,7 +54,7 @@ How it behaves:
    - A folder that mixes kinds (an `ai/` folder holding both provider plumbing and feature code) can be split by path without moving files.
    - The table is the one decision that is expensive to change later.
 3. **Copy `reference/` into the repo:**
-   - `layers.cjs`, `module-graph.mjs`, `check-deps.mjs`, `graph.mjs` and `measure.mjs` go to `scripts/arch/` (the gate does not use `measure.mjs`; its bundled tests do).
+   - `layers.cjs`, `module-graph.mjs`, `check-deps.mjs`, `graph.mjs`, `measure.mjs` and `measure_python.py` go to `scripts/arch/` (the gate does not use the last two; the bundled tests do).
    - Add `/arch-graph.md` to `.gitignore` (the generated graph is not committed).
    - `dependency-cruiser.cjs` goes to `.dependency-cruiser.cjs`.
    - `tests/*` goes to `tests/arch/`.
