@@ -13,7 +13,7 @@ Two kinds of mess build up in fast-written code: imports that run in every direc
 | Break up a file or function that has grown too long | [splitting.md](splitting.md) |
 | Untangle existing import loops and upward imports | [cleanup.md](cleanup.md) |
 | Set up the full layer gate, if that was the pick | [layers.md](layers.md) |
-| Warn about long files, or keep a package in one folder, on every commit (in trial) | [limits.md](limits.md) |
+| Warn about long files, or keep a package in one folder, on every commit; JS, TS and Python (in trial) | [limits.md](limits.md) |
 | Write code in a repo that has the gate, or get unblocked | this file, "When the check blocks you" |
 
 Fixing comes before guarding: a check keeps a clean repo clean, but it does not clean one.

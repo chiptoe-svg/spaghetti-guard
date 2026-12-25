@@ -24,7 +24,7 @@ v1.8 made the repo self-contained: `npm test` runs `dev/test.mjs`, which builds 
 - **No "this loop comes only from grouping" message:** in the first repo nearly the whole real 32-module loop had no file-level circle under it, yet took about 19 commits to remove.
 - **Type-only imports still count** as violations; they are labeled, not exempt.
 - **No package-manager or test-runner settings in the TABLE:** the shell hooks cannot read it; messages are neutral instead.
-- **Python is read with Python** (`measure_python.py`, the `ast` module), not with a tool to install: the measuring step must need nothing installed. It prints a graph in dependency-cruiser's shape, so both languages share the counting, the circles and the report.
+- **Python is read with Python** (`measure_python.py`, the `ast` module), not with a tool to install: the measuring step must need nothing installed. It prints a graph in dependency-cruiser's shape, so both languages share the counting, the circles and the report. `limits.mjs` uses the same reader. Ruff was considered: it can ban packages (TID251), but has no rule for file or function length in lines, and would be one more thing to install. Its bans were used as a check instead (2026-12-25): on docling, Flask and Requests, 218 uses against Ruff's 229; the difference is 12 imports for type checking only, let through on purpose, and one line with two uses.
 - **Python:** import-linter as it is (layers + acyclic_siblings, exact `ignore_imports`); no shrink-only ratchet built for it, since no case has needed one.
 - **Monorepos:** recommend Nx `enforce-module-boundaries` or eslint-plugin-boundaries, not this skill.
 

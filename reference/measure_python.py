@@ -4,8 +4,12 @@ Run as `python3 -I measure_python.py`, with {"files": [...], "folders": [...]} o
 {"version", "modules", "files"}: `modules` has the shape of a dependency-cruiser graph, `files`
 has each file's lines of code and functions. Standard library only, Python 3.8 or later.
 
-Lines of code leave out blank lines, comments, and docstrings and other strings that stand alone. A function's lines also leave out
-the inside of long strings (an SQL query, an HTML page), as measure.mjs does for template text.
+For limits.mjs: {"texts": [...]} on stdin holds the code itself, since a commit is not on disk. Prints
+{"version", "texts"}: sizes as above, with what each text imports and where it reads the environment.
+
+Lines of code leave out blank lines, comments, and docstrings and other strings that stand alone.
+A function's lines also leave out the inside of long strings (an SQL query, an HTML page), as
+measure.mjs does for template text.
 """
 import ast
 import io
@@ -213,8 +217,47 @@ def dependencies(file, tree, modules):
     return out
 
 
+ENVIRONMENT = {"environ", "environb", "getenv", "getenvb"}
+
+
+def uses(tree):
+    """(absolute imports as {"names", "line"}, lines that read the environment). Relative imports are the repo's own code."""
+    found, env, os_names = [], [], set()
+    for node, typing in imports(tree):
+        if typing:
+            continue
+        if isinstance(node, ast.Import):
+            found.extend({"names": [a.name], "line": node.lineno} for a in node.names)
+            os_names.update(a.asname or "os" for a in node.names if a.name == "os" or a.name.startswith("os.") and not a.asname)
+        elif not node.level:
+            found.append({"names": [node.module] + ["%s.%s" % (node.module, a.name) for a in node.names], "line": node.lineno})
+            if node.module == "os" and any(a.name in ENVIRONMENT for a in node.names):
+                env.append(node.lineno)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in ENVIRONMENT and isinstance(node.value, ast.Name) and node.value.id in os_names:
+            env.append(node.lineno)
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            if getattr(node.func, "id", getattr(node.func, "attr", None)) in ("import_module", "__import__"):
+                found.append({"names": [node.args[0].value], "line": node.lineno})
+    return sorted(found, key=lambda u: u["line"]), sorted(env)
+
+
+def read_text(text):
+    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        tree = ast.parse(text)
+        code, inside = code_lines(text, tree)
+        found, env = uses(tree)
+        return {"lines": len(code), "functions": functions(tree, code, inside), "imports": found, "env": env}
+    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError) as e:
+        return {"error": getattr(e, "msg", None) or str(e) or type(e).__name__, "line": getattr(e, "lineno", None)}
+
+
 def main():
     request = json.load(sys.stdin)
+    if "texts" in request:
+        json.dump({"version": "%d.%d" % sys.version_info[:2], "texts": [read_text(t) for t in request["texts"]]}, sys.stdout)
+        return
     modules = Modules(request["files"], request["folders"])
     graph, sizes = [], {}
     for file in request["files"]:

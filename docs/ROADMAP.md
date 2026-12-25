@@ -33,7 +33,7 @@ An outside review of the direction (2026-12-25) argued for holding the guard bac
 | 4 | Dead code | later, as a report |
 | 5 | Restructuring plan for flat repos | its own project |
 
-Next for the measuring step: Python file and function sizes (#5), read with Python's own parser. A guard for Python waits for the result of the trial.
+Python (#5): the measuring step reads it since v1.9.1, and the limits do in v1.10, so that Python repos can take part in the trial.
 
 Also waiting: a warn level for the layer gate, if someone needs it.
 

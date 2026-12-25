@@ -378,6 +378,26 @@ describe.runIf(HERE)('the ways around it that the v1.9 reviews found', () => {
     s.git('commit', '-q', '--no-verify', '-m', 'x');
     expect(s.git('push', '-q').out).toContain('!!! limits.config.json changed in this push');
   });
+  it('a clean branch from the newest main may go to a fork whose main is behind', () => {
+    const r = repo();
+    for (const name of ['origin', 'fork']) {
+      const bare = temp();
+      r.run('git', ['init', '-q', '--bare', bare]);
+      r.git('remote', 'add', name, bare);
+      r.git('push', '-q', name, 'main');
+    }
+    // the owner let one more file into the list, and only origin has that
+    r.put('src/new.ts', "import pg from 'pg';\nexport const n = pg;\n");
+    r.put(LIST, JSON.stringify({ ...r.list(), 'src/new.ts': { boundaries: { database: 1 } } }));
+    r.git('add', '-A');
+    r.git('commit', '-q', '--no-verify', '-m', 'approved');
+    r.git('push', '-q', '--no-verify', 'origin', 'main');
+    r.git('checkout', '-q', '-b', 'feat');
+    r.put('src/fine.ts', 'export const f = 1;\n');
+    expect(r.commit().code).toBe(0);
+    const p = r.git('push', '-q', 'fork', 'feat');
+    expect(p.code, p.out).toBe(0);
+  });
   it('a listed file that is renamed to a test, or ignored, is announced', () => {
     const r = repo();
     r.git('mv', 'src/big.ts', 'src/big.spec.ts');

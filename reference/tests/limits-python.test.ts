@@ -1,0 +1,229 @@
+// limits.mjs on Python files ("languages": ["python"]), through real git commits and pushes.
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const ROOT = path.resolve(__dirname, '../..');
+const HERE = existsSync(path.join(ROOT, 'scripts/arch/limits.mjs')) && spawnSync('python3', ['--version']).status === 0;
+const WITH_JS = existsSync(path.join(ROOT, 'node_modules/eslint'));
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+const temp = () => {
+  const d = mkdtempSync(path.join(tmpdir(), 'limits-py-'));
+  dirs.push(d);
+  return d;
+};
+
+type Config = Record<string, unknown>;
+const CONFIG: Config = {
+  languages: ['python'],
+  levels: 'strict',
+  folders: ['app'],
+  maxFileLines: 20,
+  maxFunctionLines: 8,
+  boundaries: [
+    { name: 'database', packages: ['psycopg', 'google.cloud.storage'], only: ['app/db'] },
+    { name: 'settings', env: true, only: ['app/config.py'] },
+  ],
+};
+const lines = (n: number) => Array.from({ length: n }, (_, i) => `a${i} = ${i}\n`).join('');
+const fn = (name: string, body: number) => `def ${name}():\n${'    pass\n'.repeat(body - 1)}`;
+
+/** A committed Python repo: big.py (30 lines, listed), old.py (one listed import). No node_modules unless asked. */
+function repo(config: Config = CONFIG, extra: Record<string, string> = {}, nodeModules = false) {
+  const dir = temp();
+  const run = (cmd: string, args: string[], env: Record<string, string> = {}) => {
+    const r = spawnSync(cmd, args, { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  const git = (...a: string[]) => run('git', a);
+  const limits = (...a: string[]) => run('node', ['scripts/arch/limits.mjs', ...a]);
+  const put = (f: string, c: string) => {
+    mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    writeFileSync(path.join(dir, f), c);
+  };
+  const commit = (m = 'x') => {
+    git('add', '-A');
+    return git('commit', '-q', '-m', m);
+  };
+  const settings = (c: Config) => put('limits.config.json', JSON.stringify(c));
+  git('init', '-q', '-b', 'main');
+  for (const [k, v] of [['user.email', 't@example.com'], ['user.name', 't'], ['commit.gpgsign', 'false'], ['core.hooksPath', '.githooks']]) git('config', k!, v!);
+  mkdirSync(path.join(dir, 'scripts/arch'), { recursive: true });
+  for (const f of ['limits.mjs', 'measure_python.py']) cpSync(path.join(ROOT, 'scripts/arch', f), path.join(dir, 'scripts/arch', f));
+  mkdirSync(path.join(dir, '.githooks'));
+  cpSync(path.join(ROOT, '.githooks/limits-gate.sh'), path.join(dir, '.githooks/limits-gate.sh'));
+  for (const [hook, mode] of [['pre-commit', 'commit'], ['pre-merge-commit', 'commit'], ['pre-push', 'push "$1"']]) {
+    writeFileSync(path.join(dir, '.githooks', hook!), `#!/bin/sh\n"$(dirname "$0")/limits-gate.sh" ${mode} || exit 1\n`, { mode: 0o755 });
+  }
+  if (nodeModules) symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'));
+  put('.gitignore', 'node_modules\n__pycache__\n');
+  settings(config);
+  put('app/__init__.py', '');
+  put('app/big.py', lines(30));
+  put('app/old.py', 'import psycopg\n');
+  put('app/db/q.py', 'import psycopg\n');
+  put('app/config.py', 'import os\nURL = os.environ["URL"]\n');
+  for (const [f, c] of Object.entries(extra)) put(f, c);
+  const init = limits('--update', '--init');
+  expect(init.code, init.out).toBe(0);
+  const first = commit('init');
+  expect(first.code, first.out).toBe(0);
+  const list = () => JSON.parse(run('cat', ['.limits-baseline.json']).out);
+  return { dir, run, git, limits, put, commit, settings, list };
+}
+
+describe.runIf(HERE)('Python limits', () => {
+  it('lists what is there today, without ESLint or node_modules', () => {
+    const r = repo();
+    expect(r.list()).toEqual({ 'app/big.py': { fileLines: 30 }, 'app/old.py': { boundaries: { database: 1 } } });
+    expect(r.limits().out).toContain('limits ok');
+  });
+
+  it.each([
+    ['a new file is too long', lines(21), 'file-too-long app/x.py: 21 lines of code, the limit is 20'],
+    ['a function is too long', fn('f', 9), "function-too-long app/x.py: Function 'f', 9 lines of code, the limit is 8"],
+    ['a method is too long', `class A:\n${fn('f', 9).replace(/^/gm, '    ').trimEnd()}\n`, "Function 'A.f', 9 lines"],
+    ['a package is imported', 'import psycopg\n', 'boundary database app/x.py:1'],
+    ['a submodule is imported', 'import psycopg.rows as rows\n', 'boundary database'],
+    ['it is imported from', 'from psycopg import connect\n', 'boundary database'],
+    ['a dotted package is imported as a name', 'from google.cloud import storage\n', 'boundary database'],
+    ['it is imported inside a function', 'def f():\n    import psycopg\n    return psycopg\n', 'boundary database app/x.py:2'],
+    ['it is imported by name at run time', 'import importlib\np = importlib.import_module("psycopg")\n', 'boundary database app/x.py:2'],
+    ['it is imported with __import__', 'p = __import__("psycopg")\n', 'boundary database'],
+    ['os.environ is read', 'import os\nP = os.environ["P"]\n', 'boundary settings app/x.py:2: 1 import(s) or use(s) of os.environ'],
+    ['os.getenv is called', 'import os\nP = os.getenv("P")\n', 'boundary settings'],
+    ['os is renamed', 'import os as o\nP = o.environ.get("P")\n', 'boundary settings'],
+    ['environ is imported', 'from os import environ\nP = environ["P"]\n', 'boundary settings app/x.py:1'],
+    ['the file has Windows line ends and a BOM', '\ufeff' + 'import psycopg\r\n', 'boundary database app/x.py:1:'],
+    ['the file does not parse', 'def f(:\n', 'cannot read app/x.py:1'],
+  ])('a commit is blocked when %s', (_n, text, says) => {
+    const r = repo();
+    r.put('app/x.py', text);
+    const c = r.commit();
+    expect(c.out).toContain(says);
+    expect(c.code).not.toBe(0);
+  });
+
+  it.each([
+    ['blank lines, comments and docstrings', 'app/x.py', `"""${'doc\n'.repeat(30)}"""\n# c\n\n${lines(19)}`],
+    ['a long query inside a function', 'app/x.py', `def f():\n    return """\n${'  select 1\n'.repeat(15)}    """\n`],
+    ['an import for type checking only', 'app/x.py', 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import psycopg\n'],
+    ['a package whose name only starts the same', 'app/x.py', 'import psycopg_pool\nfrom google.cloud import storage_v2\n'],
+    ['a local module of that name, imported with a dot', 'app/x.py', 'from . import psycopg\nfrom .psycopg import y\n'],
+    ['other uses of os', 'app/x.py', 'import os\nP = os.path.join("a", "b")\nenviron = 1\n'],
+    ['a name that only looks like os', 'app/x.py', 'class os: environ = {}\nP = os.environ\n'],
+    ['a test', 'app/tests/test_x.py', `import psycopg\n${lines(30)}`],
+    ['generated code', 'app/x_pb2.py', lines(30)],
+    ['the folder that may', 'app/db/new.py', 'import psycopg\n'],
+  ])('a commit is let through with %s', (_n, file, text) => {
+    const r = repo();
+    r.put(file, text);
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+  });
+
+  it('is checked at push too, with the pushed copy of the reader', () => {
+    const r = repo();
+    const bare = temp();
+    r.run('git', ['init', '-q', '--bare', bare]);
+    r.git('remote', 'add', 'origin', bare);
+    expect(r.git('push', '-q', 'origin', 'main').code).toBe(0);
+    r.put('app/x.py', 'import psycopg\n');
+    r.git('add', '-A');
+    r.git('commit', '-q', '--no-verify', '-m', 'x');
+    rmSync(path.join(r.dir, 'scripts/arch/measure_python.py'));
+    const p = r.git('push', '-q', 'origin', 'main');
+    expect(p.out).toContain('boundary database app/x.py:1');
+    expect(p.code).not.toBe(0);
+  });
+
+  it('says so when the reader is not committed, and when it changes', () => {
+    const r = repo();
+    r.put('scripts/arch/measure_python.py', `${r.run('cat', ['scripts/arch/measure_python.py']).out}# changed\n`);
+    const changed = r.commit();
+    expect(changed.code, changed.out).toBe(0);
+    expect(changed.out).toMatch(/!!! .*measure_python\.py changed in this commit: the owner must approve this/);
+    r.git('rm', '-q', 'scripts/arch/measure_python.py');
+    const gone = r.commit();
+    expect(gone.out).toContain('measure_python.py is missing next to limits.mjs');
+    expect(gone.code).not.toBe(0);
+  });
+
+  it('never runs the code it reads, and takes nothing from the folder it runs in', () => {
+    const r = repo();
+    r.put('ast.py', 'open("ran", "w")\n');
+    r.put('app/x.py', 'open("ran", "w")\n');
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+    expect(existsSync(path.join(r.dir, 'ran'))).toBe(false);
+  });
+
+  it('uses the Python of the repo when there is one, since that can read newer syntax', () => {
+    const r = repo();
+    const real = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+    r.put('.venv/bin/python', `#!/bin/sh\necho used > "${r.dir}/venv-used"\nexec ${real} "$@"\n`);
+    spawnSync('chmod', ['+x', path.join(r.dir, '.venv/bin/python')]);
+    expect(r.limits().code).toBe(0);
+    expect(existsSync(path.join(r.dir, 'venv-used'))).toBe(true);
+    r.put('.venv/bin/python', '#!/bin/sh\nexit 3\n');
+    expect(r.limits().out).toContain('limits ok');
+  });
+
+  it('replays Python history', () => {
+    const r = repo();
+    r.put('app/x.py', 'import psycopg\n');
+    r.git('add', '-A');
+    r.git('commit', '-q', '--no-verify', '-m', 'x');
+    r.put('app/y.py', 'def f(:\n');
+    r.git('add', '-A');
+    r.git('commit', '-q', '--no-verify', '-m', 'broken');
+    const out = r.limits('--replay');
+    expect(out.code, out.out).toBe(0);
+    expect(out.out).toContain('boundary database: 1 of 2');
+  });
+
+  it('writes the section in Python words', () => {
+    const r = repo();
+    r.limits('--guide');
+    const text = r.run('cat', ['CLAUDE.md']).out;
+    expect(text).toContain('Only `app/config.py` may read `os.environ`.');
+    expect(text).not.toContain('process.env');
+  });
+});
+
+describe.runIf(HERE && WITH_JS)('both languages', () => {
+  const BOTH = { ...CONFIG, languages: ['js', 'python'] };
+  it('are checked in one commit under one set of rules', () => {
+    const r = repo(BOTH, {}, true);
+    r.put('app/x.py', 'import psycopg\n');
+    r.put('app/x.js', 'export const p = process.env.P;\n');
+    const c = r.commit();
+    expect(c.out).toContain('boundary database app/x.py:1');
+    expect(c.out).toMatch(/boundary settings app\/x\.js:1: 1 import\(s\) or use\(s\) of process\.env/);
+  });
+
+  it('Python stays out until the settings name it, and says so; adding it later lists what is there', () => {
+    const { languages: _l, ...js } = CONFIG;
+    const r = repo(js, { 'app/a.js': 'export const a = 1;\n' }, true);
+    expect(r.list()).toEqual({});
+    expect(r.limits('--update').out).toContain('Python files there are not checked: "languages" does not name python');
+    r.settings(BOTH);
+    expect(r.limits('--update').code).toBe(0);
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+    expect(Object.keys(r.list())).toEqual(['app/big.py', 'app/old.py']);
+  });
+
+  it('refuses a language it does not know', () => {
+    const r = repo();
+    r.settings({ ...CONFIG, languages: ['ruby'] });
+    expect(r.limits().out).toContain('languages must list js, python or both');
+  });
+});

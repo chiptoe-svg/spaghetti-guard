@@ -14,6 +14,7 @@ stop() {
 }
 command -v node >/dev/null 2>&1 || stop 'Limits check could not run: node not found on PATH'
 dir=""
+helper=scripts/arch/measure_python.py # reads Python files; limits.mjs says so when it needs it and it is not there
 trap 'rm -rf "$dir"' EXIT
 trap 'rm -rf "$dir"; exit 130' INT TERM HUP
 dir=$(mktemp -d "${TMPDIR:-/tmp}/limits-gate-XXXXXX") || stop 'Limits check could not run: mktemp failed'
@@ -28,13 +29,14 @@ run() { # <what> <args...>: run the copied checker; exit 0 alone is not enough
 }
 
 notice() { # file names on stdin: say so when the check itself or its settings are among them
-  changed=$(grep -E '(^|/)(limits\.mjs|limits-gate\.sh|limits\.config\.json)$' | tr '\n' ' ')
+  changed=$(grep -E '(^|/)(limits\.mjs|measure_python\.py|limits-gate\.sh|limits\.config\.json)$' | tr '\n' ' ')
   [ -z "$changed" ] || printf '!!! %schanged in this %s: the owner must approve this\n' "$changed" "$1" >&2
 }
 
 case "$1" in
   commit)
     git show ":$script" >"$dir/limits.mjs" 2>/dev/null || stop "Limits check could not run: $script is not in the index"
+    git show ":$helper" >"$dir/measure_python.py" 2>/dev/null || rm -f "$dir/measure_python.py"
     git diff --cached --name-only | notice commit
     run commit --staged
     ;;
@@ -44,9 +46,13 @@ case "$1" in
       case "$local_sha" in *[!0]*) ;; *) continue ;; esac # branch deletion
       commit=$(git rev-parse -q --verify "$local_sha^{commit}" </dev/null) || continue
       # Compare with what the remote has of this branch, and with the remote's main branch.
+      # That of origin counts as well, and the one the branch left last wins: a fork's can lag behind.
       default=""
+      nearest=""
       for ref in "refs/remotes/$remote/HEAD" "refs/remotes/$remote/main" "refs/remotes/$remote/master" refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do
-        git merge-base "$ref" "$commit" >/dev/null 2>&1 </dev/null && { default=$ref; break; }
+        mb=$(git merge-base "$ref" "$commit" 2>/dev/null </dev/null) || continue
+        ahead=$(git rev-list --count "$mb..$commit" </dev/null) || continue
+        if [ -z "$nearest" ] || [ "$ahead" -lt "$nearest" ]; then nearest=$ahead; default=$ref; fi
       done
       set --
       case "$remote_sha" in *[!0]*) git merge-base "$remote_sha" "$commit" >/dev/null 2>&1 </dev/null && set -- --base "$remote_sha" ;; esac
@@ -57,6 +63,7 @@ case "$1" in
         echo "limits check: $local_ref predates the check; not checked" >&2
         continue
       fi
+      git show "$commit:$helper" >"$dir/measure_python.py" 2>/dev/null </dev/null || rm -f "$dir/measure_python.py"
       [ -z "$2" ] || git diff --name-only "$2...$commit" </dev/null | notice push
       run push --commit "$commit" "$@"
     done

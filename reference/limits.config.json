@@ -1,4 +1,5 @@
 {
+  "languages": ["js", "python"],
   "levels": "balanced",
   "folders": ["src"],
   "ignore": [],
