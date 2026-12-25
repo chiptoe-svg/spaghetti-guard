@@ -27,7 +27,7 @@ v1.8 made the repo self-contained: `npm test` runs `dev/test.mjs`, which builds 
 
 ## Known limits (also in layers.md)
 
-`--no-verify` and `core.hooksPath` overrides; imports built at runtime; coupling without an import; loops between files inside one module (add the cycles profile); re-exports through an already-baselined edge; one-for-one reuse of an exemption; `import('x').T` not counted as type-only; lefthook and pre-commit-framework config changes give no machinery notice; pre-push checks branch tips, not every commit in between.
+`--no-verify` and `core.hooksPath` overrides; imports built at runtime; coupling without an import; loops between files inside one module (add the cycles profile); re-exports through an already-baselined edge; one-for-one reuse of an exemption; `import('x').T` not counted as type-only; lefthook and pre-commit-framework config changes give no machinery notice; pre-push checks branch tips, not every commit in between. A first push is not compared when the main branch is called something else (`trunk`) and `refs/remotes/<remote>/HEAD` is not set. In the Python measuring, `import redis` beside your own `redis.py` in a folder without `__init__.py` can be read as the wrong one of the two.
 
 ## Backlog, in order
 
