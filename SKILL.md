@@ -1,6 +1,6 @@
 ---
 name: spaghetti-guard
-description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code: a source file or function has grown too long and needs splitting, or the import graph is tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
+description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code: its import graph is tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when a TypeScript or JavaScript file or function has grown too long and needs splitting, when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
 ---
 
 # Spaghetti guard
@@ -34,7 +34,7 @@ The `also:` line comes on top of the pick, **none** included:
 - **long files:** offer to split the one that changes most often, with [splitting.md](splitting.md). Do not start without the owner's yes.
 - **database access** in several places: "One rule" below can keep it in one.
 - **nothing pressing:** only long functions. Read them; a list of routes or a page template is fine as it is.
-- **not measured:** the repo is mostly Python, and sizes were not read there.
+- **not measured:** the repo is mostly Python, and sizes were not read there. In a repo with no TS/JS at all the script stops with exit 2; go to the Python rows below.
 
 Read its output with three cautions:
 - **`pick: undecided`** means do not install anything yet: either local imports did not resolve (pass `--ts-config` or fix the paths and measure again), or no row fits and the owner must name the upward imports worth stopping.
@@ -70,7 +70,20 @@ One stock rule in the linter the repo already runs. Do not write a test or a scr
   rules: { 'no-restricted-imports': ['error', { patterns: [{ group: ['**/ui/**'], message: 'core must not import ui' }] }] } }
 ```
 
-The same rule keeps a package in one place: `files: ['src/**'], ignores: ['src/db/**']` with `paths: [{ name: 'pg', message: 'only src/db talks to the database' }]`. It does not see `require()` or `import()`.
+The same rule keeps a package in one folder. **Two entries for one rule do not add up in ESLint: for a file both match, the later one replaces the earlier.** So build them from one shared piece:
+
+```js
+const db = {
+  paths: [{ name: 'pg', message: 'only src/db talks to the database' }],
+  patterns: [{ group: ['pg/*'], message: 'only src/db talks to the database' }], // pg/lib/client
+};
+// in the config, general entry first:
+{ files: ['src/**'], ignores: ['src/db/**'], rules: { 'no-restricted-imports': ['error', db] } },
+{ files: ['src/core/**'],
+  rules: { 'no-restricted-imports': ['error', { ...db, patterns: [...db.patterns, { group: ['**/ui/**'], message: 'core must not import ui' }] }] } },
+```
+
+Check whether the repo's config already sets this rule, and merge with it. It does not see `require()` or `import()`.
 
 The folder rule in dependency-cruiser is one `forbidden` entry with `from: { path: '^src/core' }, to: { path: '^src/ui' }`.
 
@@ -126,6 +139,8 @@ ancestors =
 Run `lint-imports` in the pre-commit hook; it exits non-zero on a broken contract. Grandfather today's violations as exact pairs in `ignore_imports` (`app.data.store -> app.features.billing.api`), **never wildcards**, which would swallow new violations. An entry whose import has been fixed fails the run until it is removed, so the list cannot go stale. What is missing compared with the TS gate: nothing blocks adding an entry; treat any change to `.importlinter` as needing the owner's approval, and say so in the agent instructions. There is no merge or push hook and no rename handling.
 
 ## When the check blocks you
+
+For a repo that has the layer gate. The rule: an import may target its own layer or a lower one, never a higher one, and modules may not import each other in a loop. The layer table is `TABLE` in `scripts/arch/layers.cjs`; [layers.md](layers.md) has the rest.
 
 The message names the rule and the import.
 

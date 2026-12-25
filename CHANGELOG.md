@@ -11,12 +11,12 @@ Limits with a level for each rule (issues #4 to #10). See `limits.md`; the reaso
 - Existing ratchet tools (ESLint suppressions, eslint-seatbelt, Betterer) were tried and not used: `docs/MAINTAINING.md`.
 - Not yet done: the trial, and the independent review a release needs.
 
-## v1.9 (unreleased)
+## v1.9 (2026-12-25)
 
 Finding and splitting long files. No change to the checker or the hooks.
 
 - New `splitting.md`: how to break up a file or function that has grown too long, in pure moves. Tried on one real file (1,141 to 764 lines of code in seven commits, no test edited).
-- `measure.mjs` lists the longest files and functions, how often each file changed in the last 500 commits, and how far database packages, `fetch` and `process.env` are spread, and sums it up in an `also:` line. Lines are counted without blank lines and comments, as ESLint does (no difference on 1,193 files). The pick is unchanged, except that minified files no longer count.
+- `measure.mjs` lists the longest files and functions, how often each file changed in the last 500 commits, and how far database packages, `fetch` and `process.env` are spread, and sums it up in an `also:` line. Lines are counted without blank lines and comments, as ESLint does (no difference on 1,682 files, with TypeScript installed). The pick is unchanged, except that minified files no longer count.
 - `measure.mjs --ignore <path>` leaves out fixtures, generated or vendored code. On a mostly Python repo it says that sizes were not read (#5).
 - `SKILL.md` is shorter: the layer gate's setup moved to `layers.md`, which is read only when it is the pick. "One rule" shows how to keep a database package in one folder.
 - Limits with a level per rule (issues #4 to #10) are not in this release. They are in trial for v1.10.

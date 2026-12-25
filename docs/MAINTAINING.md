@@ -4,7 +4,7 @@ For whoever develops this skill next. Working rules are in `CLAUDE.md`; this pag
 
 ## Where things are
 
-- Releases are git tags (`v1.0` … `v1.8`); `CHANGELOG.md` says what each changed.
+- Releases are git tags (`v1.0` … `v1.9`); `CHANGELOG.md` says what each changed.
 - The skill is installed on a machine as a clone at `~/.claude/skills/spaghetti-guard`, pinned to the latest tag. Develop in a separate clone, never in the installed one.
 - The first adopting repo (a single-package Next.js app, the "live install" in the docs) runs the full gate and is the main test bed. Adopting repos copy `reference/` at a tag and report problems as GitHub issues here.
 

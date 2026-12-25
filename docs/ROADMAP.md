@@ -33,7 +33,9 @@ An outside review of the direction (2026-12-25) argued for holding the guard bac
 | 4 | Dead code | later, as a report |
 | 5 | Restructuring plan for flat repos | its own project |
 
-Also waiting: a warn level for the layer gate, if someone needs it; Python file and function sizes (#5).
+Next for the measuring step: Python file and function sizes (#5), read with Python's own parser. A guard for Python waits for the result of the trial.
+
+Also waiting: a warn level for the layer gate, if someone needs it.
 
 ## 1. Size limits (v1.10)
 
