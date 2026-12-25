@@ -127,7 +127,7 @@ function workspaces() {
 }
 
 /** .py files under the current folder, skipping installs, builds and dot folders. */
-function pythonFiles(dir = '.') {
+function pythonFiles(ignored, dir = '.') {
   let n = 0;
   let entries;
   try {
@@ -136,8 +136,9 @@ function pythonFiles(dir = '.') {
     return 0;
   }
   for (const e of entries) {
+    if (ignored(path.posix.join(dir, e.name))) continue;
     if (e.isDirectory()) {
-      if (!e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) n += pythonFiles(path.join(dir, e.name));
+      if (!e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) n += pythonFiles(ignored, path.posix.join(dir, e.name));
     } else if (e.isFile() && e.name.endsWith('.py')) n++;
   }
   return n;
@@ -258,8 +259,7 @@ const adjacencyOf = (pairs) => {
   return adj;
 };
 
-function measureGraph(json, folders, { withTests = false, ignore = [] } = {}) {
-  const ignored = (f) => ignore.some((p) => f === p || f.startsWith(`${p}/`));
+function measureGraph(json, folders, { withTests = false, ignored = () => false } = {}) {
   const byRoot = new Map(); // source folder -> code files
   let testFilesLeftOut = 0;
   let skippedComponentFiles = 0;
@@ -363,9 +363,11 @@ function measureGraph(json, folders, { withTests = false, ignore = [] } = {}) {
 /**
  * Lines that hold code: not blank, not only a comment, as ESLint's max-lines counts them. A small
  * scanner, since nothing need be installed here; whether a `/` opens a regex is a guess from
- * the character before it.
+ * the character before it. `literals` are [start, end) spans TypeScript found (strings, regexes,
+ * JSX text); with them there is nothing to guess.
  */
-function codeLines(text) {
+function codeLines(text, literals = []) {
+  let k = 0; // next literal
   const lines = new Set();
   const open = []; // brace depth inside each open template's ${ }
   let line = 0;
@@ -373,6 +375,17 @@ function codeLines(text) {
   let word = ''; // the word it ends, for `return /x/`
   let mode = text.startsWith('#!') ? '//' : 'code'; // ESLint takes a #! line for a comment
   for (let i = 0; i < text.length; i++) {
+    while (k < literals.length && literals[k][0] < i) k++;
+    if (mode === 'code' && k < literals.length && literals[k][0] === i && literals[k][1] > i) {
+      for (const end = literals[k][1]; i < end; i++) {
+        if (text[i] === '\n') line++;
+        else if (!/\s/.test(text[i])) lines.add(line);
+      }
+      i--;
+      last = 'x';
+      word = '';
+      continue;
+    }
     const c = text[i];
     const next = text[i + 1];
     if (c === '\n') {
@@ -435,17 +448,20 @@ function loadTypescript() {
   }
 }
 
-/** Every function in a file with its lines of code, with lines that hold only template text left out. */
-function functionSizes(ts, file, text, code) {
+/** A file read with TypeScript: its code lines, and every function with its own (template text left out). */
+function readWithTypescript(ts, file, text) {
   const jsx = /\.(?:tsx|jsx|[cm]?js)$/.test(file);
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, jsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const lineOf = (pos) => sf.getLineAndCharacterOfPosition(pos).line;
+  const K = ts.SyntaxKind;
   const inText = new Set();
+  const literals = [];
   const found = [];
   const visit = (n) => {
-    if (n.kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral || (n.kind >= ts.SyntaxKind.TemplateHead && n.kind <= ts.SyntaxKind.TemplateTail)) {
-      for (let l = lineOf(n.getStart(sf)) + 1; l < lineOf(n.getEnd()); l++) inText.add(l);
-    }
+    const template = n.kind === K.NoSubstitutionTemplateLiteral || (n.kind >= K.TemplateHead && n.kind <= K.TemplateTail);
+    if (template) for (let l = lineOf(n.getStart(sf)) + 1; l < lineOf(n.getEnd()); l++) inText.add(l);
+    if (n.kind === K.JsxText) literals.push([n.pos, n.end]);
+    else if (template || n.kind === K.StringLiteral || n.kind === K.RegularExpressionLiteral) literals.push([n.getStart(sf), n.getEnd()]);
     if (ts.isFunctionLike(n) && n.body) {
       const name = n.name?.getText(sf) ?? (n.parent && n.parent.name && n.parent.initializer === n ? n.parent.name.getText(sf) : 'unnamed');
       found.push({ name, from: lineOf(n.getStart(sf)), to: lineOf(n.getEnd()) });
@@ -453,11 +469,13 @@ function functionSizes(ts, file, text, code) {
     ts.forEachChild(n, visit);
   };
   visit(sf);
-  return found.map(({ name, from, to }) => {
+  const code = codeLines(text, literals.sort((a, b) => a[0] - b[0]));
+  const functions = found.map(({ name, from, to }) => {
     let lines = 0;
     for (let l = from; l <= to; l++) if (code.has(l) && !inText.has(l)) lines++;
     return { file, line: from + 1, name, lines };
   });
+  return { code, functions };
 }
 
 /**
@@ -479,9 +497,9 @@ function measureLimits(json, files, flat) {
     } catch {
       continue; // a saved cruise (--from) of files that are not here
     }
-    const lines = codeLines(t);
-    sizes.push({ file, lines: lines.size });
-    if (ts) functions.push(...functionSizes(ts, file, t, lines).filter((f) => f.lines > MAX_FUNCTION_LINES));
+    const read = ts ? readWithTypescript(ts, file, t) : { code: codeLines(t), functions: [] };
+    sizes.push({ file, lines: read.code.size });
+    functions.push(...read.functions.filter((f) => f.lines > MAX_FUNCTION_LINES));
     if (/(?<![\w$.])(?:(?:globalThis|window|self)\.)?fetch\(/.test(t)) text.fetch.push(file);
     if (/\bprocess\.env\b|\bimport\.meta\.env\b/.test(t)) text.env.push(file);
   }
@@ -516,14 +534,18 @@ function measureLimits(json, files, flat) {
   if (databases.some(isSpread)) suggest.push('one rule');
   for (const d of databases) d.spread = isSpread(d);
   const recent = recentChanges();
-  const largest = sizes.slice(0, 5).map((x) => (recent ? { ...x, changes: recent.counts.get(x.file) ?? 0 } : x));
-  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, largest, functions: ts && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest };
+  const withChanges = (x) => (recent?.counts ? { ...x, changes: recent.counts.get(x.file) ?? 0 } : x);
+  const largest = sizes.slice(0, 5).map(withChanges);
+  const overLimit = sizes.filter((x) => x.lines > MAX_FILE_LINES).map(withChanges);
+  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, shallow: recent?.shallow ?? false, largest, overLimit, functions: ts && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest };
 }
 
 /** How many of the last commits touched each file, or null outside a git repo. Merges are left out. */
 function recentChanges() {
   const r = spawnSync('git', ['log', `-${RECENT_COMMITS}`, '--no-merges', '--relative', '--name-only', '--format=%x00', '-z'], { encoding: 'utf8', maxBuffer: 1 << 28 });
   if (r.status !== 0) return null;
+  const shallow = spawnSync('git', ['rev-parse', '--is-shallow-repository'], { encoding: 'utf8' }).stdout.trim() === 'true';
+  if (shallow) return { shallow, commits: null, counts: null }; // most of the history is not here
   const counts = new Map();
   for (const chunk of r.stdout.split('\0')) {
     const f = chunk.replace(/^\n/, '');
@@ -539,11 +561,14 @@ function limitsText(l, python) {
   else {
     lines.push(`files over ${l.maxFileLines} lines of code (blank lines and comments left out): ${l.over}; largest:`);
     for (const f of l.largest) lines.push(`  ${f.file}: ${f.lines} lines${l.commits ? `, changed in ${f.changes} of the last ${l.commits} commits` : ''}`);
+    const busy = l.overLimit.filter((f) => f.changes > 0).sort((a, b) => b.changes - a.changes).slice(0, 3);
+    if (busy.length > 0) lines.push(`changed most often among them: ${busy.map((f) => `${f.file} (${f.changes} of the last ${l.commits} commits)`).join(', ')}`);
+    if (l.shallow) lines.push('how often each file changed: not counted in a shallow clone (git fetch --unshallow)');
   }
   if (l.functions) {
     lines.push(`functions over ${l.functions.maxFunctionLines} lines of code: ${l.functions.over}${l.functions.over > 0 ? '; largest:' : ''}`);
     for (const f of l.functions.largest) lines.push(`  ${f.file}:${f.line} ${f.name}: ${f.lines}`);
-  } else if (l.over !== null) lines.push('function sizes: not read (typescript is not installed here)');
+  } else if (l.over !== null) lines.push('function sizes: not read (typescript is not installed here, or this version cannot be used); without it, line counts can be off in JSX');
   for (const d of l.spread.databases) lines.push(`database package ${d.package}: imported by ${at(d)}`);
   lines.push(`files that mention fetch(: ${at(l.spread.fetch)}; process.env: ${at(l.spread.env)} (a text search, for information: not used for "also:")`);
   const long = l.functions?.over ? `${plural(l.functions.over, 'function')} over ${l.functions.maxFunctionLines} lines` : '';
@@ -553,8 +578,10 @@ function limitsText(l, python) {
     why.push(`database access — ${l.spread.databases.filter((d) => d.spread).map((d) => `${d.package} in ${l.flat ? plural(d.files, 'file') : plural(d.folders, 'folder')}`).join(', ')}; "One rule" in SKILL.md can keep it in one place`);
   }
   let also;
-  if (python > 0) also = `also: not measured — this repo is mostly Python (${plural(python, 'file')}), and sizes and database spread were read only from the TS/JS files`;
-  else if (why.length > 0) also = `also: ${why.join('. Also: ')}`; // on top of any pick above
+  const py = `this repo is mostly Python (${plural(python, 'file')}), and sizes and database spread were read only from the TS/JS files`;
+  if (why.length > 0) also = `also: ${why.join('. Also: ')}${python > 0 ? `. Note: ${py}` : ''}`; // on top of any pick above
+  else if (python > 0) also = `also: not measured — ${py}`;
+  else if (l.over === null) also = 'also: not measured — the files are not here, only a saved graph';
   // Long functions alone are a weak sign: in the trials about half were route lists or templates.
   else if (long) also = `also: nothing pressing; no long file or spread database package seen, but ${long}. Read them: one that does several jobs is worth splitting, a list of routes is not`;
   else also = 'also: nothing more; no long file seen and no database package spread around';
@@ -627,6 +654,7 @@ function text(r) {
   const lines = [];
   const pct = (x) => `${Math.round(x * 100)}%`;
   lines.push(`TS/JS files: ${r.files}${r.workspaces ? `; workspace packages: yes (${r.workspaces})` : '; workspace packages: none'}; Python files: ${r.pythonFiles}`);
+  for (const p of r.ignoredNothing) lines.push(`--ignore ${p} matched nothing: give the path from the repo root, such as src/generated`);
   lines.push(`test files left out: ${r.testFilesLeftOut}${r.testFilesLeftOut > 0 ? ' (the gate does not check them; --with-tests counts them)' : ''}`);
   if (r.skippedComponentFiles > 0) lines.push(`.vue/.svelte files not measured: ${r.skippedComponentFiles}`);
   lines.push(`local imports that could not be resolved: ${r.unresolved.local.count}${r.unresolved.packages > 0 ? ` (plus ${r.unresolved.packages} package subpath(s), left out)` : ''}`);
@@ -670,9 +698,16 @@ function main(argv) {
     return;
   }
   const json = opts.from ? parseGraph(readFrom(opts.from), opts.from) : cruise(opts.folders, opts.tsConfig);
-  const m = measureGraph(json, opts.folders, { withTests: opts.withTests, ignore: opts.ignore });
+  const hit = new Set();
+  const ignored = (f) => {
+    const p = opts.ignore.find((x) => f === x || f.startsWith(`${x}/`));
+    if (p !== undefined) hit.add(p);
+    return p !== undefined;
+  };
+  const m = measureGraph(json, opts.folders, { withTests: opts.withTests, ignored });
   const ws = workspaces();
-  const report = { sourceFolders: opts.folders, ...m, workspaces: ws, pythonFiles: pythonFiles(), pick: pick(m, ws), handCheck: HAND_CHECK };
+  const python = pythonFiles(ignored);
+  const report = { sourceFolders: opts.folders, ignoredNothing: opts.ignore.filter((p) => !hit.has(p)), ...m, workspaces: ws, pythonFiles: python, pick: pick(m, ws), handCheck: HAND_CHECK };
   process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : text(report));
 }
 

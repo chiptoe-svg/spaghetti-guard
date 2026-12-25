@@ -387,7 +387,7 @@ describe('measure.mjs reports the mess that is not in the imports (v1.9)', () =>
     const out = measure(g, ['src'], withTs).out;
     expect(out).toMatch(/^functions over 100 lines of code: 1; largest:\n {2}src\/a\.ts:2 long: 112$/m);
     expect(out).toMatch(/^also: nothing pressing.*1 function over 100 lines/m);
-    expect(measure(g, ['src'], setup).out).toMatch(/^function sizes: not read \(typescript is not installed here\)$/m);
+    expect(measure(g, ['src'], setup).out).toMatch(/^function sizes: not read \(typescript is not installed here/m);
   });
   it('on a mostly Python repo, says that Python was not looked at, and leaves minified files out', () => {
     const g = cruise({ 'app/static/lib.min.js': [], 'app/x.js': [] });
@@ -435,6 +435,61 @@ describe('measure.mjs reports the mess that is not in the imports (v1.9)', () =>
     expect(l.commits).toBe(3);
     expect(l.largest).toEqual([{ file: 'src/b.ts', lines: 700, changes: 1 }, { file: 'src/a.ts', lines: 602, changes: 3 }]);
     expect(measure(g, ['src'], setup).out).toMatch(/^ {2}src\/a\.ts: 602 lines, changed in 3 of the last 3 commits$/m);
+  });
+  it('lists every long file in --json, and names the busiest even when it is not among the largest', () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((n) => `src/${n}.ts`);
+    const g = cruise(Object.fromEntries(names.map((n) => [n, []])));
+    const setup = (d: string) => {
+      const git = (...a: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: d });
+      git('init', '-q');
+      files(Object.fromEntries(names.map((n, i) => [n, body(700 - i * 10)])))(d);
+      git('add', 'src');
+      git('commit', '-q', '-m', 'x');
+      for (const n of [641, 642]) {
+        files({ 'src/g.ts': body(n) })(d);
+        git('commit', '-q', '-am', 'x');
+      }
+    };
+    const l = measure(g, ['--json', 'src'], setup).json().limits;
+    expect(l.overLimit.map((f: { file: string }) => f.file)).toEqual(names);
+    expect(measure(g, ['src'], setup).out).toMatch(/^changed most often among them: src\/g\.ts \(3 of the last 3 commits\)/m);
+  });
+  it.each([true, false])('counts code lines right around text that looks like a comment (typescript here: %s)', (ts) => {
+    const g = cruise({ 'src/a.tsx': [] });
+    const text = `export const V = () => <code>src/**</code>;\n${body(20)}export const w = <p>it's \`x\n// text\n</p>;\nconst r = 1; if (r) /\`/.test('');\n// comment\n`;
+    const setup = (d: string) => {
+      files({ 'src/a.tsx': text })(d);
+      if (ts) symlinkSync(path.join(ROOT, 'node_modules'), path.join(d, 'node_modules'));
+    };
+    const r = measure(g, ['src'], setup).out;
+    if (ts) expect(r).toMatch(/^ {2}src\/a\.tsx: 25 lines/m);
+    else expect(r).toMatch(/line counts can be off in JSX/);
+  });
+  it('says so when --ignore matches nothing, and leaves ignored Python out of the count', () => {
+    const g = cruise({ 'src/a.ts': [] });
+    const setup = files({ 'src/a.ts': 'x\n', 'vendor/a.py': '', 'vendor/b.py': '' });
+    const r = measure(g, ['src', '--ignore', 'gen', '--ignore', 'vendor'], setup).out;
+    expect(r).toMatch(/^--ignore gen matched nothing/m);
+    expect(r).not.toMatch(/--ignore vendor matched/);
+    expect(r).toMatch(/Python files: 0/);
+  });
+  it('a mostly Python repo still hears about its long TypeScript file', () => {
+    const g = cruise({ 'src/a.ts': [] });
+    const out = measure(g, ['src'], files({ 'src/a.ts': body(600), 'x.py': '', 'y.py': '' })).out;
+    expect(out).toMatch(/^also: long files — 1 over 500 lines.*mostly Python/m);
+  });
+  it('does not claim that no long file was seen when the files are not here, or count commits in a shallow clone', () => {
+    const g = cruise({ 'src/a.ts': [] });
+    expect(measure(g, ['src']).out).toMatch(/^also: not measured — the files are not here/m);
+    const setup = (d: string) => {
+      const git = (...a: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: d });
+      git('init', '-q');
+      files({ 'src/a.ts': body(600) })(d);
+      git('add', 'src');
+      git('commit', '-q', '-m', 'x');
+      writeFileSync(path.join(d, '.git/shallow'), spawnSync('git', ['rev-parse', 'HEAD'], { cwd: d, encoding: 'utf8' }).stdout);
+    };
+    expect(measure(g, ['src'], setup).out).toMatch(/shallow clone/);
   });
   it('says that the fetch and process.env counts decide nothing', () => {
     expect(measure(cruise({ 'src/a.ts': [] }), ['src'], files({ 'src/a.ts': '\n' })).out).toMatch(/\(a text search, for information: not used for "also:"\)$/m);

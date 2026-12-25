@@ -1,10 +1,10 @@
 # Splitting a file that has grown too long
 
-For files `measure.mjs` lists as long. `cleanup.md` is for tangled imports; this is for one file that does too much. Every step is a pure move: the program does the same thing before and after.
+For TypeScript and JavaScript files `measure.mjs` lists as long. The method works in Python too, without the commands: keep old names working with `from .new_module import name`, and use the repo's own type checker and tests. `cleanup.md` is for tangled imports; this is for one file that does too much. Every step is a pure move: the program does the same thing before and after.
 
 ## 1. Pick the file
 
-- **Take the long file that changes most often.** `measure.mjs` prints both numbers. A long file nobody touches costs little; leave it.
+- **Take the long file that changes most often.** `measure.mjs` prints both numbers, and names the busiest long files. A long file nobody touches costs little; leave it.
 - **Leave it alone** when it is long but simple: a table of data, a list of routes, generated code, one page template. Say so in the agent instructions, so nobody "fixes" it later.
 - One file at a time, on its own branch, with no feature work mixed in. Ask the owner first if other sessions have open work in it: a split conflicts with everything.
 
@@ -40,8 +40,14 @@ One group per commit:
 2. **The new file must not import the old one, not even a type.** If it needs something from there, that thing belongs in the new file, in a third one, or in a parameter. Otherwise you have made a circle. Settings types are the usual trap: instead of importing the old file's `Config`, name the two or three fields the code reads.
 3. Callers elsewhere keep working: in the old file, re-export what it used to export (`export { x } from './new-file.js'`). That line does not make `x` usable inside the old file; where it is still used there, import it too. Do not re-export things that were private.
 4. Tests that mock or import the old path: a mock must point at the file where the code now lives. Never change what a test expects.
-5. Run the type check **and** the file's tests: each catches mistakes the other misses. `npx tsc --noEmit --noUnusedLocals` also lists the imports the old file no longer needs; remove them in the same commit.
-6. Check that it was a pure move: `git diff --color-moved=dimmed-zebra --color-moved-ws=ignore-all-space HEAD` shows moved lines dimmed. What stands out should be only imports, exports and re-exports.
+5. Run the type check **and** the file's tests: each catches mistakes the other misses. Use the repo's own type check script. If there is none, `npx tsc --noEmit --noUnusedLocals`, which also lists the imports the old file no longer needs; remove them in the same commit. **Make sure it checks something:** with a `tsconfig.json` that only has `references` (a stock Vite app), that command checks no file and passes. Name the real one (`-p tsconfig.app.json`). Put in a wrong type once and see it fail.
+6. Check that it was a pure move. `git add` the new file first, or git does not see it, then:
+
+   ```sh
+   git diff --cached --color=always --color-moved=dimmed-zebra --color-moved-ws=ignore-all-space | grep $'^\e\\[3[12]m'
+   ```
+
+   It prints only the lines that were **not** just moved (bash or zsh). Those should be imports, exports and re-exports, nothing else.
 7. Commit, with the line counts before and after in the message.
 
 ## 5. A function that is too long
