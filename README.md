@@ -1,6 +1,6 @@
 # spaghetti-guard
 
-A Claude Code skill that keeps a TypeScript or JavaScript codebase from turning into spaghetti, and helps untangle the spaghetti already there.
+A Claude Code skill for codebases that have turned into spaghetti, written with AI agents or not. It measures the mess, helps you clean it up in small safe steps, and, where it pays off, installs a check that keeps it from coming back. It is just as ready to say "install nothing".
 
 ## Two kinds of spaghetti
 
@@ -10,8 +10,8 @@ A Claude Code skill that keeps a TypeScript or JavaScript codebase from turning 
 |---|---|---|
 | **What it looks like** | Files and folders import each other in every direction. The database code reaches up into a feature, a feature reaches into the screens, and two areas each need the other. | One function is hundreds of lines long, with `if` inside `if` five levels deep, callbacks inside callbacks, and shared variables changed from anywhere. |
 | **Why it hurts** | Nothing can be changed, tested or reused alone, because everything drags everything else along. | The function is hard to read and hard to test, and a fix in one branch breaks another. |
-| **Is it clear-cut?** | Yes. Each import either breaks the rules or it doesn't, so a check can block it with no false alarms. | No. Whether a function is "too complex" is a judgment call: a long function can be clear, and a short one can be a mess. |
-| **Tool** | **This skill.** | ESLint's own rules (below). Not this skill. |
+| **Is it clear-cut?** | Yes. Each import either breaks the rules or it doesn't, so a check can block it. | No. Whether a function is "too complex" is a judgment call: a long function can be clear, and a short one can be a mess. |
+| **Tool** | This skill: measure, clean up, and a check where it is worth it. | This skill finds long files and functions and guides splitting them (`splitting.md`). For a standing check, ESLint's own rules (below). |
 
 ## First: is it worth it here?
 
@@ -25,13 +25,19 @@ The full guard below earns its keep in a single-package app with real layers (da
 | Python with layers or a folder loop | import-linter's layer and loop contracts, with today's violations grandfathered |
 | Single-package TS/JS with real layers | The full guard below |
 
+## Files that only grow
+
+In many AI-written apps the mess is not the imports. It is a few files that only ever get longer. The measuring step lists the longest files and functions and how often each changes, so you know which one is worth splitting: the long file that changes all the time, not the long file nobody touches.
+
+`splitting.md` is the step-by-step guide: map the file, find the groups that belong together, move them out one at a time without changing what the program does, and know when to stop. It was tried on one real 1,724-line file: seven small steps, no test edited, and it went from 1,141 to 764 lines of code.
+
 ## What the full guard does (spaghetti between files)
 
 1. **Puts the code in floors, like a building.** For example: 0 basic types and rules, 1 database, 2 outside services, 3 features, 4 screens. Code may use its own floor or the floors below, never a floor above. Separate areas also may not depend on each other in a circle, where A needs B and B needs A. You decide the floors once, in one table.
 2. **Puts a guard at the door.** A check runs on every commit, merge and push. It refuses a change that adds an upward import or a circle, names the import, and says how to fix it: move the shared code down a floor, or pass the dependency in from above. The check catches imports that try to route around it, through test files, folders it doesn't scan, or paths it can't resolve. It also catches renames, and edits left behind by other sessions.
 3. **Grandfathers the existing mess, then shrinks it.** On day one the code already breaks the rules in places. Those spots go on a list of exceptions that may only get shorter: nobody can add to it. `cleanup.md` explains how to remove the exceptions one at a time by moving code, without changing what the program does.
 
-It is a guard against honest mistakes by people and AI agents, not a security control. Someone determined to get around it can, for example with `git commit --no-verify`. `SKILL.md` lists exactly what it stops and what it doesn't.
+It is a guard against honest mistakes by people and AI agents, not a security control. Someone determined to get around it can, for example with `git commit --no-verify`. `layers.md` lists exactly what it stops and what it doesn't.
 
 ## Cleaning up an existing mess
 
@@ -55,7 +61,7 @@ Setting up the guard stops new spaghetti; it doesn't remove the old. `cleanup.md
 5. **Every step:** move the code unchanged, run the type check and the safe tests, update the exception lists (they can only shrink), confirm the move was verbatim, and commit with the before and after counts.
 6. **At the end:** write down each remaining exception and why it stays, report the counts, and get an independent review before merging.
 
-The guide covers the tangle between files only. It doesn't cover breaking up overly complex functions.
+`cleanup.md` covers the tangle between files. For breaking up long files and functions, see `splitting.md`.
 
 ## What other tools do (spaghetti inside a function)
 
@@ -98,9 +104,11 @@ Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruis
 
 ## What's in the box
 
-- `SKILL.md`: what the guard stops and doesn't, setup steps, and what to do when a commit is blocked.
+- `SKILL.md`: the measuring step, what to pick, and what to do when a commit is blocked.
+- `splitting.md`: how to break up a file that has grown too long.
+- `layers.md`: the full guard: what it stops and doesn't, and how to set it up.
 - `cleanup.md`: how to remove the existing exceptions safely, cheapest first.
-- `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push), a layer graph generator (`pnpm lint:deps --graph`), the table-free measure script for Step 0 (`measure.mjs`) and 164 tests.
+- `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push), a layer graph generator (`pnpm lint:deps --graph`), the table-free measure script for Step 0 (`measure.mjs`) and its tests.
 
 The full guard supports single-package TypeScript or JavaScript repos; in a monorepo with workspace packages the hook refuses to run rather than guess. Python repos get import-linter, flat repos the circular-import rule, and tiny repos nothing (see "First: is it worth it here?").
 

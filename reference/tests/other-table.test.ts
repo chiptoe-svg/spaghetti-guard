@@ -1,6 +1,6 @@
 // The whole gate on a layout that is not the reference one: fixtures/src-app has a src/ root,
 // its own table, its own alias and a different test-file pattern. Only the TABLE is swapped in
-// layers.cjs, which is all SKILL.md tells an adopting repo to edit, so these tests hold
+// layers.cjs, which is all layers.md tells an adopting repo to edit, so these tests hold
 // whatever table this repo uses.
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';

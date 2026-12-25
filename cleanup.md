@@ -1,6 +1,6 @@
 # Initial cleanup: burning down the baseline
 
-Use after the gate is in place (SKILL.md "Setup"), or on its own: the method (measure, find the loops, then move shared code down or pass the dependency in from above) works without installing anything, using the Step 0 measurement to find the tangles and re-measuring after each move. Goal: shrink the violations (upward imports and loops) with **no behavior change**. Every commit is a pure move, and every commit makes the count shrink.
+Use after the gate is in place ([layers.md](layers.md)), or on its own: the method (measure, find the loops, then move shared code down or pass the dependency in from above) works without installing anything, using the Step 0 measurement to find the tangles and re-measuring after each move. Goal: shrink the violations (upward imports and loops) with **no behavior change**. Every commit is a pure move, and every commit makes the count shrink.
 
 ## Before the first move
 

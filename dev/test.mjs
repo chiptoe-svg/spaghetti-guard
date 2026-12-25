@@ -1,6 +1,6 @@
 // Runs the bundled tests from this repo: `npm test [-- <vitest args>]`.
 // The tests and the gate are written for the layout they have in an adopting repo, so this
-// builds that layout in a temp folder the way SKILL.md "Setup" steps 3 and 5 describe, and
+// builds that layout in a temp folder the way layers.md "Setup" steps 3 and 5 describe, and
 // runs vitest there. Nothing in reference/ needs to know it is being tested here.
 //   --keep   leave the temp repo in place and print its path
 import { spawnSync } from 'node:child_process';

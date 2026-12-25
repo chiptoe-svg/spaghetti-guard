@@ -1,6 +1,6 @@
 # spaghetti-guard — working rules for Claude Code sessions
 
-This repo is a Claude Code skill: `SKILL.md`, `cleanup.md`, `README.md`, `CHANGELOG.md`, and the working implementation in `reference/` (dependency-cruiser checker, git hooks, measure script, tests). Read `docs/MAINTAINING.md` first: history, decisions already made, known limits and the backlog. A local-only `HANDOFF.md` may also exist on the owner's machine with private details.
+This repo is a Claude Code skill: `SKILL.md`, `splitting.md`, `cleanup.md`, `layers.md`, `README.md`, `CHANGELOG.md`, and the working implementation in `reference/` (dependency-cruiser checker, git hooks, measure script, tests). Read `docs/MAINTAINING.md` first: history, decisions already made, known limits and the backlog. A local-only `HANDOFF.md` may also exist on the owner's machine with private details.
 
 ## Two copies, one rule
 
@@ -11,7 +11,7 @@ This repo is a Claude Code skill: `SKILL.md`, `cleanup.md`, `README.md`, `CHANGE
 ## Releasing
 
 1. Every behavior change has a test seen failing first (red), then passing.
-2. Run the tests from this repo: `npm ci`, then `npm test` (about 3 minutes on two cores; one file: `npm test -- tests/arch/hooks.test.ts`; `-- --keep` leaves the temp repo in place).
+2. Run the tests from this repo: `npm ci`, then `npm test` (3 to 8 minutes on two cores; one file: `npm test -- tests/arch/hooks.test.ts`; `-- --keep` leaves the temp repo in place).
 3. A hostile, verify-by-running review by a fresh agent before tagging anything that changes the checker, hooks or measure script. Fix its Critical and Important findings; record what was declined and why.
 4. Update `CHANGELOG.md`, tag `vX.Y`, push `main` and the tag, then move the installed copy forward.
 5. Reply on GitHub issues only once the fix has shipped; close with the version that fixed it.
@@ -19,6 +19,6 @@ This repo is a Claude Code skill: `SKILL.md`, `cleanup.md`, `README.md`, `CHANGE
 ## Standing rules
 
 - Commits use the GitHub no-reply address (`git config user.email` is set to it in this clone). Never commit a personal email, a local path, a key or a person's name; the repo is public.
-- Keep SKILL.md honest about what the gate does not stop. "Measure, then pick" comes first: the full gate is overhead in most repos.
+- Keep layers.md honest about what the gate does not stop. "Measure, then pick" comes first: the full gate is overhead in most repos.
 - Thresholds and claims in the docs must come from something that was run, not from memory; say when something is unverified.
 - Use the stock tools (dependency-cruiser, import-linter, ESLint) as they are; build only the protection around them that they lack.
