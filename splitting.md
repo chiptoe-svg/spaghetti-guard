@@ -1,6 +1,6 @@
 # Splitting a file that has grown too long
 
-For TypeScript and JavaScript files `measure.mjs` lists as long. The method works in Python too, without the commands: keep old names working with `from .new_module import name`, and use the repo's own type checker and tests. `cleanup.md` is for tangled imports; this is for one file that does too much. Every step is a pure move: the program does the same thing before and after.
+For files `measure.mjs` lists as long. The commands are for TypeScript and JavaScript; [Python](#python) has its own at the end. `cleanup.md` is for tangled imports; this is for one file that does too much. Every step is a pure move: the program does the same thing before and after.
 
 ## 1. Pick the file
 
@@ -80,3 +80,20 @@ Then:
 - Run the whole test suite and `measure.mjs` again. There should be no new circles.
 - Add a line for each new file to the repo's agent instructions ("card text and message splitting: `src/channels/card-text.ts`"). Without it, the next feature goes back into the old file.
 - Report: lines before and after, files, tests, circles, and what you left alone and why.
+
+## Python
+
+The same steps, with these in place of the commands in section 4:
+
+- **Keep old names working:** `from .new_module import name` in the old file. Mark a name that is only passed on, `# noqa: F401`.
+- **Check:** `ruff check --select F401,F811,F821` finds names the new file still needs (F821) and imports the old file no longer needs (F401). Do not add `--fix`: it deletes the names you pass on. Then the repo's own type checker, if it has one, and the tests.
+- **Pure-move check:** the same `git diff` command works.
+
+What goes wrong in Python only:
+
+- **A mock at the old path stops working without an error.** `mock.patch("app.old.now")` no longer reaches a function that moved and calls `now` in its new file. Point the mock at the new file, and check that the test still fails when the code is broken.
+- **A module variable that is reassigned does not follow.** `from .new_module import count` copies the value once; after `global count; count += 1` the old file still shows the first value. Leave the old name out, and have callers read `new_module.count`.
+- **Names saved outside the code:** pickles, Celery task names, Django models and entry points in `pyproject.toml` hold the module path. Search for the old path as text before moving a class or a task.
+- **Circles show up when the program starts,** not in a type check. Import each one **in a process of its own**, because the first import can hide a circle from the second: `python -c "import app.old"`, then `python -c "import app.new_module"`.
+
+Tried on one group in a 637-line module: four functions out, 216 tests passing before and after. The check found the two imports the new file lacked, and named one passed-on name that `--fix` would have deleted.

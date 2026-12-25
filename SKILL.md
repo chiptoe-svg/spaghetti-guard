@@ -1,6 +1,6 @@
 ---
 name: spaghetti-guard
-description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code: its import graph is tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when a TypeScript or JavaScript file or function has grown too long and needs splitting, when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
+description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code: its import graph is tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when a file or function has grown too long and needs splitting, when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
 ---
 
 # Spaghetti guard
@@ -28,18 +28,19 @@ Before installing anything, measure the repo and pick one of the outcomes below.
 node ~/.claude/skills/spaghetti-guard/reference/measure.mjs <source folders>        # e.g. src, or app lib components
 ```
 
-Options: `--ts-config <file>` for the tsconfig that holds path aliases (needed when the aliases are not in `tsconfig.json`, as in a stock Vite layout); `--with-tests` to count test files (left out by default, like the gate); `--ignore <path>` to leave out fixtures, generated or vendored code (repeatable); `--json` for machine-readable output. It reports files and top-level folders, file-level circles with and without type-only imports, loops between top-level folders (with each edge's import and type-only counts), unresolved local imports, and **a pick from the table below with the row's reason**. It also lists the longest files and functions, how often each of those files changed in the last 500 commits, and how far database packages are spread, and sums that up in an `also:` line. Exit 2 means it could not measure (no folders, zero modules, not a TS/JS tree); read the message.
+It reads Python too, with the machine's `python3` (3.8 or later): files are parsed, never run. Give the folder of each package, and the scripts folder if there is one. A repo with both languages gets a part for each.
+
+Options: `--ts-config <file>` for the tsconfig that holds path aliases (needed when the aliases are not in `tsconfig.json`, as in a stock Vite layout); `--with-tests` to count test files (left out by default, like the gate); `--ignore <path>` to leave out fixtures, generated or vendored code (repeatable); `--json` for machine-readable output. It reports files and top-level folders, file-level circles with and without type-only imports, loops between top-level folders (with each edge's import and type-only counts), unresolved local imports, and **a pick from the table below with the row's reason**. It also lists the longest files and functions, how often each of those files changed in the last 500 commits, and how far database packages are spread, and sums that up in an `also:` line. Exit 2 means it could not measure (no folders, no code file it can read, dependency-cruiser or `python3` missing); read the message.
 
 The `also:` line comes on top of the pick, **none** included:
 - **long files:** offer to split the one that changes most often, with [splitting.md](splitting.md). Do not start without the owner's yes.
 - **database access** in several places: "One rule" below can keep it in one.
 - **nothing pressing:** only long functions. Read them; a list of routes or a page template is fine as it is.
-- **not measured:** the repo is mostly Python, and sizes were not read there. In a repo with no TS/JS at all the script stops with exit 2; go to the Python rows below.
 
 Read its output with three cautions:
 - **`pick: undecided`** means do not install anything yet: either local imports did not resolve (pass `--ts-config` or fix the paths and measure again), or no row fits and the owner must name the upward imports worth stopping.
 - **Its folder loops are a pre-table estimate.** It groups by the first folder under each source folder; a gate with a layer table that splits folders (`lib/ai/agent` apart from `lib/ai`) will find fewer or different loops. Use it to choose a pick and to see where the tangle is, not as the gate's count.
-- It cannot judge the process-boundary rows, Python, or whether one named boundary is the real need; it says so in its last line. For Python, run import-linter (below) or read the imports with a short AST pass.
+- It cannot judge the process-boundary rows, whether Python has layers worth naming, or whether one named boundary is the real need; it says so in its last line.
 
 **Pick:** go down the table and **take the first row that fits**. The thresholds are judgment, not measured; when the owner is not available, make the pick, write down why, and install nothing heavier than **cycles** (or **Python: import-linter**) until they confirm.
 
@@ -47,7 +48,7 @@ Read its output with three cautions:
 |---|---|
 | Not TS/JS or Python, or a monorepo with workspace packages | **none from this skill.** For a monorepo, the package manager's strict mode plus Nx `enforce-module-boundaries` or eslint-plugin-boundaries |
 | The real boundary is a process call (one program runs another through `subprocess` or HTTP), not an import | **none.** No import check sees it; the right check is a test of the call |
-| Python with layers worth naming or a loop between packages | **Python: import-linter** |
+| Python with layers worth naming, or a loop between neighbours in a package | **Python: import-linter** |
 | Python without either | **none** |
 | Under about 50 files, no circular imports, no folder loops | **none**, or **one rule** if there is one boundary worth naming |
 | One boundary that must hold ("core never imports ui") | **one rule** |
@@ -114,12 +115,15 @@ A new circle exits non-zero and blocks the commit; listed circles pass. **Tell t
 
 ### Python: import-linter
 
-Use [import-linter](https://github.com/seddonym/import-linter) as it is; do not build a checker around it. `layers` blocks upward imports; `acyclic_siblings` blocks loops between the packages directly under each `ancestors` package (not `independence`, which also bans one-way imports). Use the root package as the ancestor to cover top-level packages; a layer may be a single module such as `app.settings`. Imports made inside functions count. Measure first: run `lint-imports` with the contracts and no `ignore_imports` and read what breaks. If a loop needs dozens of pairs to grandfather, break its bridge imports first (cleanup.md) and list only what remains.
+The measuring step finds the loops this contract would catch (`pick: import-linter`), and breaking them ([cleanup.md](cleanup.md)) may be all that is needed. Install this to keep them out, or to hold layers the owner can name. A circle that only goes through a package's own `__init__.py` is reported too, but import-linter does not check it, and most are harmless. It also skips folders without an `__init__.py`, and loops between two separate packages; the measuring step says when that is the case. `exclude_type_checking_imports` makes the contract count as the measuring step does.
+
+Use [import-linter](https://github.com/seddonym/import-linter) as it is; do not build a checker around it. `layers` blocks upward imports; `acyclic_siblings` blocks loops between neighbours (files and packages side by side) under each `ancestors` package, at every level below it (not `independence`, which also bans one-way imports). Use the root package as the ancestor to cover top-level packages; a layer may be a single module such as `app.settings`. Imports made inside functions count. Measure first: run `lint-imports` with the contracts and no `ignore_imports` and read what breaks. If a loop needs dozens of pairs to grandfather, break its bridge imports first (cleanup.md) and list only what remains.
 
 ```ini
 # .importlinter
 [importlinter]
 root_package = app
+exclude_type_checking_imports = True
 
 [importlinter:contract:layers]
 name = Layers
@@ -135,6 +139,22 @@ type = acyclic_siblings
 ancestors =
     app.features
 ```
+
+To keep a database package in one place, add a `forbidden` contract, and `include_external_packages = True` under `[importlinter]`:
+
+```ini
+[importlinter:contract:database]
+name = Only app.data talks to the database
+type = forbidden
+source_modules =
+    app.features
+    app.core
+forbidden_modules =
+    sqlalchemy
+allow_indirect_imports = True
+```
+
+List every package that may not; a new one has to be added. Without `allow_indirect_imports`, importing `app.data` would already break it.
 
 Run `lint-imports` in the pre-commit hook; it exits non-zero on a broken contract. Grandfather today's violations as exact pairs in `ignore_imports` (`app.data.store -> app.features.billing.api`), **never wildcards**, which would swallow new violations. An entry whose import has been fixed fails the run until it is removed, so the list cannot go stale. What is missing compared with the TS gate: nothing blocks adding an entry; treat any change to `.importlinter` as needing the owner's approval, and say so in the agent instructions. There is no merge or push hook and no rename handling.
 

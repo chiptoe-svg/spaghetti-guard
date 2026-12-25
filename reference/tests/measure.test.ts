@@ -389,13 +389,9 @@ describe('measure.mjs reports the mess that is not in the imports (v1.9)', () =>
     expect(out).toMatch(/^also: nothing pressing.*1 function over 100 lines/m);
     expect(measure(g, ['src'], setup).out).toMatch(/^function sizes: not read \(typescript is not installed here/m);
   });
-  it('on a mostly Python repo, says that Python was not looked at, and leaves minified files out', () => {
+  it('leaves minified files out', () => {
     const g = cruise({ 'app/static/lib.min.js': [], 'app/x.js': [] });
-    const setup = files({ 'app/static/lib.min.js': 'x\n', 'app/x.js': 'x\n', 'app/a.py': '', 'app/b.py': '', 'app/c.py': '' });
-    const r = measure(g, ['app'], setup).out;
-    expect(r).toMatch(/^TS\/JS files: 1;/m);
-    expect(r).toMatch(/^also: not measured — this repo is mostly Python \(3 files\)/m);
-    expect(r).not.toMatch(/also: nothing/);
+    expect(measure(g, ['app'], files({ 'app/static/lib.min.js': 'x\n', 'app/x.js': 'x\n' })).out).toMatch(/^TS\/JS files: 1;/m);
   });
   it('a database package used only under one folder is already contained', () => {
     const db = { module: 'pg', resolved: 'node_modules/pg/index.js', dependencyTypes: ['npm', 'import'] };
@@ -473,11 +469,6 @@ describe('measure.mjs reports the mess that is not in the imports (v1.9)', () =>
     expect(r).not.toMatch(/--ignore vendor matched/);
     expect(r).toMatch(/Python files: 0/);
   });
-  it('a mostly Python repo still hears about its long TypeScript file', () => {
-    const g = cruise({ 'src/a.ts': [] });
-    const out = measure(g, ['src'], files({ 'src/a.ts': body(600), 'x.py': '', 'y.py': '' })).out;
-    expect(out).toMatch(/^also: long files — 1 over 500 lines.*mostly Python/m);
-  });
   it('does not claim that no long file was seen when the files are not here, or count commits in a shallow clone', () => {
     const g = cruise({ 'src/a.ts': [] });
     expect(measure(g, ['src']).out).toMatch(/^also: not measured — the files are not here/m);
@@ -511,5 +502,190 @@ describe('measure.mjs reports the mess that is not in the imports (v1.9)', () =>
     expect(measure(g, ['src'], files({ 'src/a.ts': body(3) })).out).toMatch(/^also: nothing/m);
     const gone = measure(g, ['--json', 'src']).json();
     expect(gone.limits.over).toBeNull();
+  });
+});
+
+describe('measure.mjs on Python (v1.9.1)', () => {
+  const write = (list: Record<string, string>) => (d: string) => {
+    for (const [f, c] of Object.entries(list)) {
+      mkdirSync(path.dirname(path.join(d, f)), { recursive: true });
+      writeFileSync(path.join(d, f), c);
+    }
+  };
+  const py = (list: Record<string, string>, ...args: string[]) => measure(null, args, write(list));
+  const body = (n: number) => 'x = 1\n\n'.repeat(n);
+
+  it('measures a Python repo without needing dependency-cruiser, and names long files and functions', () => {
+    const long = `class A:\n    \"\"\"Doc.\n\n    More.\n    \"\"\"\n\n    async def run(self):\n        '''Doc.'''\n${'        y = 1  # note\n        # note\n'.repeat(101)}`;
+    const page = `def page(a):\n    return f\"\"\"\n${'<p>text</p>\n'.repeat(150)}{a}\n\"\"\"\n`;
+    const r = py({ 'app/__init__.py': '', 'app/big.py': body(501), 'app/a.py': long, 'app/page.py': page }, '--json', 'app');
+    expect(r.code, r.out).toBe(0);
+    const j = r.json();
+    expect(j.language).toBe('Python');
+    expect(j.files).toBe(4);
+    expect(j.limits.over).toBe(1);
+    expect(j.limits.largest.slice(0, 3)).toEqual([{ file: 'app/big.py', lines: 501 }, { file: 'app/page.py', lines: 154 }, { file: 'app/a.py', lines: 103 }]);
+    expect(j.limits.functions).toMatchObject({ over: 1, largest: [{ file: 'app/a.py', line: 7, name: 'A.run', lines: 102 }] });
+    const t = py({ 'app/big.py': body(501) }, 'app').out;
+    expect(t).toMatch(/^also: long files — 1 over 500 lines/m);
+    expect(t).not.toMatch(/not measured —|fetch\(/);
+  });
+  it.each([
+    ['absolute imports', { 'app/__init__.py': '', 'app/a.py': 'from app.b import f\n', 'app/b.py': 'import app.a\n' }, ['app']],
+    ['relative imports', { 'app/__init__.py': '', 'app/a.py': 'from . import b\n', 'app/b.py': 'from .a import g\n' }, ['app']],
+    ['imports inside functions', { 'app/__init__.py': '', 'app/a.py': 'from app.b import f\n', 'app/b.py': 'def f():\n    from app import a\n    return a\n' }, ['app']],
+    ['a src layout', { 'src/app/__init__.py': '', 'src/app/a.py': 'from app.b import f\n', 'src/app/b.py': 'from app.a import g\n' }, ['src']],
+    ['a package below another folder', { 'backend/app/__init__.py': '', 'backend/app/a.py': 'import app.b\n', 'backend/app/b.py': 'import app.a\n' }, ['backend/app']],
+  ])('finds a circle through %s', (_name, list, args) => {
+    const j = py(list as Record<string, string>, '--json', ...args).json();
+    expect(j.fileCycles.all.count).toBe(1);
+    expect(j.pick.pick).toBe('import-linter');
+  });
+  it('does not see circles that are not there', () => {
+    const j = py({
+      'app/__init__.py': '',
+      'app/logging.py': 'import logging\nfrom app.redis import r\n', // the standard library, not itself
+      'app/redis.py': 'import redis\nr = redis\n',
+      'app/types_only.py': 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from app.user import U\n',
+      'app/user.py': 'import app.types_only\n',
+    }, '--json', 'app').json();
+    expect(j.fileCycles.withoutTypeOnly.count).toBe(0);
+    expect(j.fileCycles.all.cycles).toEqual([['app/types_only.py', 'app/user.py']]);
+    expect(j.unresolved.local.count).toBe(0);
+  });
+  it('sees loops between packages, database spread and environment reads; tests and generated code are left out', () => {
+    const list = {
+      'app/__init__.py': '',
+      'app/db/__init__.py': '',
+      'app/db/q.py': 'import sqlalchemy.orm\nfrom app.web import v\n',
+      'app/web/__init__.py': '',
+      'app/web/v.py': 'from sqlalchemy import select\nimport os\nfrom app.db import q\nk = os.environ["K"]\n',
+      'app/x_pb2.py': body(600),
+      'tests/test_a.py': body(600),
+      'app/web/test_v.py': body(600),
+    };
+    const j = py(list, '--json', 'app', 'tests').json();
+    expect(j.folderLoops.map((l: { folders: string[] }) => l.folders)).toEqual([['app/db', 'app/web']]);
+    expect(j.limits.over).toBe(0);
+    expect(j.testFilesLeftOut).toBe(2);
+    expect(j.limits.spread.databases).toEqual([{ package: 'sqlalchemy', files: 2, folders: 2, spread: true }]);
+    expect(j.limits.spread.env).toEqual({ files: 1, folders: 1 });
+    expect(py(list, 'app').out).toMatch(/"Python" in SKILL\.md/);
+  });
+  it('a string that stands alone is documentation, wherever it is', () => {
+    const j = py({ 'app/a.py': 'LIMIT = 1\n\"\"\"What the limit is for.\n\nMore.\n\"\"\"\nx = \"\"\"kept\nkept\n\"\"\"\n' }, '--json', 'app').json();
+    expect(j.limits.largest).toEqual([{ file: 'app/a.py', lines: 4 }]);
+  });
+  it.each([
+    ['a main file above its packages', { 'app/__init__.py': '', 'app/main.py': 'from app.routers import users\n', 'app/config.py': 'x = 1\n', 'app/routers/__init__.py': '', 'app/routers/users.py': 'import app.config\n' }],
+    ['a circle only through __init__', { 'app/__init__.py': '__version__ = "1"\nfrom .a import f\n', 'app/a.py': 'from . import __version__\n' }],
+    ['an ignored folder', { 'app/a.py': 'from app.gen import x\n', 'app/gen/x.py': '' }, ['--ignore', 'app/gen']],
+    ['a file made at build time', { 'app/__init__.py': 'from ._version import v\n' }],
+    ['a compiled module', { 'app/__init__.py': '', 'app/a.py': 'try:\n    from ._speed import v\nexcept ImportError:\n    v = 1\n' }],
+    ['a folder named like an installed package', { 'alembic/env.py': 'from alembic.config import Config\n' }, [], '.'],
+    ['a package at the repo root', { '__init__.py': 'from . import nodes\n', 'nodes.py': '' }, [], '.'],
+    ['a relative import above the top', { 'app/a.py': 'from .....b import x\n', 'app/b.py': 'import app.a\n' }],
+  ])('recommends nothing for %s', (_name, list, args = [], folder = 'app') => {
+    const j = py(list as Record<string, string>, '--json', ...(args as string[]), folder as string).json();
+    expect([j.pick.pick, j.pick.reason]).toEqual(['none', expect.any(String)]);
+  });
+  it('says that import-linter does not see a circle through __init__', () => {
+    const t = py({ 'app/__init__.py': 'v = 1\nfrom .a import f\n', 'app/a.py': 'from . import v\n' }, 'app').out;
+    expect(t).toMatch(/^file-level circular imports \(type-only imports left out\): 1$/m);
+    expect(t).toMatch(/^pick: none — .*through a package's own __init__\.py/m);
+  });
+  it.each([
+    ['scripts side by side', { 'tools/a.py': 'import b\n', 'tools/b.py': 'import a\n' }, ['tools']],
+    ['a folder without __init__.py', { 'app/__init__.py': '', 'app/sub/a.py': 'import app.sub.b\n', 'app/sub/b.py': 'import app.sub.a\n' }, ['app']],
+    ['a member without __init__.py', { 'app/__init__.py': '', 'app/a.py': 'from app.ns.b import x\n', 'app/ns/b.py': 'import app.a\n' }, ['app']],
+    ['two packages', { 'app/__init__.py': '', 'app/a.py': 'import lib.b\n', 'lib/__init__.py': '', 'lib/b.py': 'import app.a\n' }, ['app', 'lib']],
+  ])('reports a loop that import-linter cannot see without recommending it: %s', (_name, list, args) => {
+    const j = py(list as Record<string, string>, '--json', ...args).json();
+    expect(j.folderLoops).toHaveLength(1);
+    expect(j.pick.pick).toBe('none');
+    expect(j.pick.reason).toMatch(/1 loop.*cleanup\.md.*import-linter would not see/);
+  });
+  it('a mistyped option still stops it, and a failed side is said first', () => {
+    const setup = write({ 'src/a.ts': 'x\n', 'src/b.py': 'x = 1\n' });
+    const bad = measure(null, ['--ts-config', 'nope.json', 'src'], setup);
+    expect(bad.code).toBe(2);
+    expect(bad.out).toContain('nope.json: no such file');
+    const r = py({ 'src/a.ts': 'x\n', 'src/b.py': 'x = 1\n', 'node_modules/.bin/depcruise': 'not runnable' }, 'src');
+    expect(r.out).toMatch(/^TypeScript\/JavaScript: not measured/);
+  });
+  it('counts an import of an ignored file as left out, not as a package', () => {
+    const list = { 'app/a.py': 'import app.gen.x\n', 'app/gen/x.py': '' };
+    expect(py(list, '--json', '--ignore', 'app/gen', 'app').json().unresolved).toMatchObject({ local: { count: 1 }, packages: 0 });
+  });
+  it('a real circle inside a package named like a standard module is seen', () => {
+    const j = py({ 'profile/__init__.py': '', 'profile/a.py': 'from profile.b import f\n', 'profile/b.py': 'import profile.a\n' }, '--json', 'profile').json();
+    expect(j.pick.pick).toBe('import-linter');
+  });
+  it('a failure on the JavaScript side does not lose the Python part', () => {
+    const min = py({ 'app/a.py': body(501), 'app/static/x.min.js': 'x\n' }, 'app');
+    expect(min.code, min.out).toBe(0);
+    expect(min.out).toMatch(/^also: long files/m);
+    const dir = mkdtempSync(path.join(tmpdir(), 'measure-nojs-'));
+    write({ 'app/a.py': body(501), 'app/b.ts': 'x\n', 'node_modules/.bin/depcruise': '#!/bin/sh\necho broken >&2\nexit 1\n' })(dir);
+    spawnSync('chmod', ['+x', path.join(dir, 'node_modules/.bin/depcruise')]);
+    const r = spawnSync('node', [SCRIPT, 'app'], { cwd: dir, encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/^TypeScript\/JavaScript: not measured: .*broken/m);
+    expect(r.stdout).toMatch(/^also: long files/m);
+  });
+  it('a form feed does not shift the lines', () => {
+    const j = py({ 'app/a.py': `\f\n${'x = 1\n\n'.repeat(300)}`, 'app/b.py': `\n${'x = 1\n\n'.repeat(300)}` }, '--json', 'app').json();
+    expect(j.limits.largest.map((f: { lines: number }) => f.lines)).toEqual([300, 300]);
+  });
+  it('does not say "no loop" when it could not read some imports, and copes with very deep code', () => {
+    const j = py({ 'app/a.py': 'import app.b\nprint "x"\n', 'app/b.py': 'import app.a\n' }, '--json', 'app').json();
+    expect(j.pick.pick).toBe('undecided');
+    const deep = `import app.b\nx = ${Array(3000).fill('1').join(' + ')}\nif x == 0:\n    pass\n${Array.from({ length: 1100 }, (_, i) => `elif x == ${i}:\n    pass\n`).join('')}`;
+    const d = py({ 'app/a.py': deep, 'app/b.py': 'import app.a\n', 'app/worse.py': `x = ${'-'.repeat(20000)}1\n` }, '--json', 'app').json();
+    expect(d.fileCycles.all.count).toBe(1);
+    expect(d.files).toBe(3);
+  });
+  it('skips a conda environment, tries the next python when one is broken, and stays quick on many files', () => {
+    const j = py({ 'app/a.py': '', 'app/env/conda-meta/history': '', 'app/env/lib/x.py': '' }, '--json', 'app').json();
+    expect(j.files).toBe(1);
+    const dir = mkdtempSync(path.join(tmpdir(), 'measure-shim-'));
+    write({ 'app/a.py': 'x = 1\n', 'bin/python3': '#!/bin/sh\necho shim >&2\nexit 1\n', 'bin/python': '#!/bin/sh\nexec "$REAL" "$@"\n' })(dir);
+    spawnSync('chmod', ['+x', path.join(dir, 'bin/python3'), path.join(dir, 'bin/python')]);
+    const real = spawnSync('sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).stdout.trim();
+    const r = spawnSync('node', [SCRIPT, 'app'], { cwd: dir, encoding: 'utf8', env: { ...process.env, REAL: real, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` } });
+    expect(r.status, r.stderr).toBe(0);
+    const many = Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`app/p${i % 60}/m${i}.py`, `import app.p${(i + 1) % 60}.m${i}x\nimport os, json\nfrom app.p1 import m1\n`]));
+    const t = Date.now();
+    expect(py(many, 'app').code).toBe(0);
+    expect(Date.now() - t).toBeLessThan(15_000);
+  });
+  it('a file that does not parse is counted roughly and named; the rest is measured', () => {
+    const r = py({ 'app/old.py': `print "x"\n${body(510)}`, 'app/a.py': 'x = 1\n' }, 'app');
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/could not be parsed.*: 1, e\.g\. app\/old\.py/);
+    expect(r.out).toMatch(/^ {2}app\/old\.py: 511 lines/m);
+  });
+  it('a repo with both gets a part for each, and Python outside the given folders is mentioned', () => {
+    const g = cruise({ 'web/a.ts': [] });
+    const setup = write({ 'web/a.ts': 'x\n', 'api/a.py': body(501), 'other/b.py': '' });
+    const j = measure(g, ['--json', 'web', 'api'], setup).json();
+    expect(j.language).toBe('TypeScript/JavaScript');
+    expect(j.files).toBe(1);
+    expect(j.python.limits.over).toBe(1);
+    const out = measure(g, ['web', 'api'], setup).out;
+    expect(out).toMatch(/^== Python ==$/m);
+    expect(out).toMatch(/^1 Python file outside the given folders: not measured/m);
+  });
+  it('never runs the code it reads', () => {
+    const r = measure(null, ['app'], write({ 'app/a.py': 'open("ran", "w")\n', 'ast.py': 'raise SystemExit("planted")\n', 'app/tokenize.py': 'raise SystemExit("planted")\n' }));
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).not.toContain('planted');
+  });
+  it('says so when there is no python to read it with', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'measure-nopy-'));
+    write({ 'app/a.py': 'x = 1\n' })(dir);
+    const r = spawnSync(process.execPath, [SCRIPT, 'app'], { cwd: dir, encoding: 'utf8', env: { PATH: dir } });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/python3 was not found/);
   });
 });

@@ -4,7 +4,7 @@ For whoever develops this skill next. Working rules are in `CLAUDE.md`; this pag
 
 ## Where things are
 
-- Releases are git tags (`v1.0` … `v1.9`); `CHANGELOG.md` says what each changed.
+- Releases are git tags (`v1.0` … `v1.9.1`); `CHANGELOG.md` says what each changed.
 - The skill is installed on a machine as a clone at `~/.claude/skills/spaghetti-guard`, pinned to the latest tag. Develop in a separate clone, never in the installed one.
 - The first adopting repo (a single-package Next.js app, the "live install" in the docs) runs the full gate and is the main test bed. Adopting repos copy `reference/` at a tag and report problems as GitHub issues here.
 
@@ -24,12 +24,13 @@ v1.8 made the repo self-contained: `npm test` runs `dev/test.mjs`, which builds 
 - **No "this loop comes only from grouping" message:** in the first repo nearly the whole real 32-module loop had no file-level circle under it, yet took about 19 commits to remove.
 - **Type-only imports still count** as violations; they are labeled, not exempt.
 - **No package-manager or test-runner settings in the TABLE:** the shell hooks cannot read it; messages are neutral instead.
+- **Python is read with Python** (`measure_python.py`, the `ast` module), not with a tool to install: the measuring step must need nothing installed. It prints a graph in dependency-cruiser's shape, so both languages share the counting, the circles and the report.
 - **Python:** import-linter as it is (layers + acyclic_siblings, exact `ignore_imports`); no shrink-only ratchet built for it, since no case has needed one.
 - **Monorepos:** recommend Nx `enforce-module-boundaries` or eslint-plugin-boundaries, not this skill.
 
 ## Known limits (also in layers.md)
 
-`--no-verify` and `core.hooksPath` overrides; imports built at runtime; coupling without an import; loops between files inside one module (add the cycles profile); re-exports through an already-baselined edge; one-for-one reuse of an exemption; `import('x').T` not counted as type-only; lefthook and pre-commit-framework config changes give no machinery notice; pre-push checks branch tips, not every commit in between.
+`--no-verify` and `core.hooksPath` overrides; imports built at runtime; coupling without an import; loops between files inside one module (add the cycles profile); re-exports through an already-baselined edge; one-for-one reuse of an exemption; `import('x').T` not counted as type-only; lefthook and pre-commit-framework config changes give no machinery notice; pre-push checks branch tips, not every commit in between. A first push is not compared when the main branch is called something else (`trunk`) and `refs/remotes/<remote>/HEAD` is not set. In the Python measuring, `import redis` beside your own `redis.py` in a folder without `__init__.py` can be read as the wrong one of the two.
 
 ## Backlog, in order
 

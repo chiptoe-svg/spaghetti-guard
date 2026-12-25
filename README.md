@@ -22,12 +22,12 @@ The full guard below earns its keep in a single-package app with real layers (da
 | Tiny, no circles; a monorepo; or a boundary that is a process call, not an import | Nothing (it says why) |
 | One boundary that must hold ("core never imports ui") | One stock lint rule |
 | Flat or small, with circular imports between files | dependency-cruiser's stock circular-import rule, with today's circles grandfathered |
-| Python with layers or a folder loop | import-linter's layer and loop contracts, with today's violations grandfathered |
+| Python with layers or an import loop | import-linter's layer and loop contracts, with today's violations grandfathered |
 | Single-package TS/JS with real layers | The full guard below |
 
 ## Files that only grow
 
-In many AI-written apps the mess is not the imports. It is a few files that only ever get longer. The measuring step lists the longest files and functions and how often each changes, so you know which one is worth splitting: the long file that changes all the time, not the long file nobody touches.
+In many AI-written apps the mess is not the imports. It is a few files that only ever get longer. The measuring step (TypeScript, JavaScript and Python) lists the longest files and functions and how often each changes, so you know which one is worth splitting: the long file that changes all the time, not the long file nobody touches.
 
 `splitting.md` is the step-by-step guide: map the file, find the groups that belong together, move them out one at a time without changing what the program does, and know when to stop. It was tried on one real 1,724-line file: seven small steps, no test edited, and it went from 1,141 to 764 lines of code.
 
@@ -108,7 +108,7 @@ Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruis
 - `splitting.md`: how to break up a file that has grown too long.
 - `layers.md`: the full guard: what it stops and doesn't, and how to set it up.
 - `cleanup.md`: how to remove the existing exceptions safely, cheapest first.
-- `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push), a layer graph generator (`pnpm lint:deps --graph`), the table-free measure script for Step 0 (`measure.mjs`) and its tests.
+- `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push), a layer graph generator (`pnpm lint:deps --graph`), the table-free measure script for Step 0 (`measure.mjs`, with `measure_python.py` for Python) and its tests.
 
 The full guard supports single-package TypeScript or JavaScript repos; in a monorepo with workspace packages the hook refuses to run rather than guess. Python repos get import-linter, flat repos the circular-import rule, and tiny repos nothing (see "First: is it worth it here?").
 

@@ -1,0 +1,256 @@
+"""Reads Python files for measure.mjs. The files are parsed, never imported or run.
+
+Run as `python3 -I measure_python.py`, with {"files": [...], "folders": [...]} on stdin. Prints
+{"version", "modules", "files"}: `modules` has the shape of a dependency-cruiser graph, `files`
+has each file's lines of code and functions. Standard library only, Python 3.8 or later.
+
+Lines of code leave out blank lines, comments, and docstrings and other strings that stand alone. A function's lines also leave out
+the inside of long strings (an SQL query, an HTML page), as measure.mjs does for template text.
+"""
+import ast
+import io
+import json
+import os
+import sys
+import threading
+import tokenize
+
+SKIP = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING, tokenize.ENDMARKER}
+FSTRING_TEXT = {getattr(tokenize, n) for n in ("FSTRING_MIDDLE", "TSTRING_MIDDLE") if hasattr(tokenize, n)}
+
+
+def standard_names():
+    """Names of the standard library; read from its folder before Python 3.10."""
+    if hasattr(sys, "stdlib_module_names"):
+        return set(sys.stdlib_module_names)
+    home = os.path.dirname(os.__file__)
+    found = set(sys.builtin_module_names)
+    for folder in (home, os.path.join(home, "lib-dynload")):
+        if os.path.isdir(folder):
+            found.update(n.split(".")[0] for n in os.listdir(folder) if n != "site-packages")
+    return found
+
+
+STDLIB = standard_names()
+DEF = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def docs(tree):
+    """Line numbers taken up by strings that stand alone: docstrings, and notes under a setting."""
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            out.update(range(node.lineno, node.end_lineno + 1))
+    return out
+
+
+def code_lines(text, tree):
+    """(lines that hold code, those of them that are only the inside of a string)."""
+    source = text.split("\n")  # not splitlines(): a form feed does not end a line for Python
+    filled = {i for i, line in enumerate(source, 1) if line.strip()}
+    code, inside = set(), set()
+    for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+        if tok.type in SKIP:
+            continue
+        first, last = tok.start[0], tok.end[0]
+        code.update(range(first, last + 1))
+        if tok.type == tokenize.STRING or tok.type in FSTRING_TEXT:
+            # The middle of a string; its first line is shared with code, its last may be.
+            inside.update(range(first + 1, last))
+    code = (code & filled) - docs(tree)
+    return code, inside
+
+
+def functions(tree, code, inside):
+    out = []
+    todo = [(tree, "")]  # a list, not recursion: generated code can be nested very deep
+    while todo:
+        node, prefix = todo.pop()
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, DEF):
+                span = range(child.lineno, child.end_lineno + 1)
+                out.append({"name": prefix + child.name, "line": child.lineno, "lines": sum(1 for n in span if n in code and n not in inside)})
+            named = isinstance(child, DEF + (ast.ClassDef,))
+            todo.append((child, prefix + child.name + "." if named else prefix))
+    return sorted(out, key=lambda f: f["line"])
+
+
+class Modules:
+    """Finds the file behind an import, among the files given."""
+
+    def __init__(self, files, folders):
+        self.files = set(files)
+        self.dirs = set()
+        for f in files:
+            d = os.path.dirname(f)
+            while d and d not in self.dirs:
+                self.dirs.add(d)
+                d = os.path.dirname(d)
+        self.packages = {}  # folder -> has an __init__.py on disk
+        self.known_roots = {}
+        self.shared = [""]
+        for f in ["src"] + [f for f in folders if f != "."]:
+            if not self.is_package(f):
+                self.shared.append(f)
+            self.shared.append(os.path.dirname(f))
+
+    def on_disk(self, parts, root):
+        """There, but not among the files given: an ignored folder, for example."""
+        path = os.path.join(root, *parts)
+        return os.path.exists(path + ".py") or self.is_package(path)
+
+    def is_package(self, folder):
+        if folder not in self.packages:
+            self.packages[folder] = os.path.exists(os.path.join(folder, "__init__.py"))
+        return self.packages[folder]
+
+    def file_of(self, parts, root):
+        base = "/".join(([root] if root else []) + parts)
+        for f in ((base + "/" if base else "") + "__init__.py", base + ".py"):
+            if f in self.files:
+                return f
+        return None
+
+    def is_folder(self, parts, root):
+        base = "/".join(([root] if root else []) + parts)
+        return not base or base in self.dirs
+
+    def roots(self, file):
+        """Folders an absolute import in `file` may start from: the one above its package first."""
+        folder = os.path.dirname(file)
+        if folder not in self.known_roots:
+            top = folder
+            while top and self.is_package(top):
+                top = os.path.dirname(top)
+            self.known_roots[folder] = list(dict.fromkeys([top] + self.shared))
+        return self.known_roots[folder]
+
+    def targets(self, parts, names, root):
+        """Files that `from parts import names` loads from, or None when `parts` is not local."""
+        here = self.file_of(parts, root)
+        if here is None and not self.is_folder(parts, root):
+            return None
+        found, rest = [], False
+        for name in names:
+            f = self.file_of(parts + [name], root)
+            if f:
+                found.append(f)
+            else:
+                rest = True
+        if (rest or not names) and here:
+            found.append(here)
+        return found
+
+
+def imports(tree):
+    """(node, only for type checking) for every import, wherever it stands."""
+    todo = [(tree, False)]
+    while todo:
+        node, typing = todo.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield node, typing
+            continue
+        guard = set()
+        if isinstance(node, ast.If) and getattr(node.test, "id", getattr(node.test, "attr", None)) == "TYPE_CHECKING":
+            guard = {id(child) for child in node.body}
+        todo.extend((child, typing or id(child) in guard) for child in ast.iter_child_nodes(node))
+
+
+def dependencies(file, tree, modules):
+    out = []
+
+    def add(target, spec, typing):
+        kinds = ["local", "import"] + (["type-only"] if typing else [])
+        out.append({"module": spec, "resolved": target, "dependencyTypes": kinds})
+
+    def missing(spec, typing):
+        """A local file that is not among those given: ignored, compiled, or made at build time."""
+        out.append({"module": spec, "resolved": spec, "dependencyTypes": ["unknown"] + (["type-only"] if typing else []), "couldNotResolve": True, "local": True})
+
+    def absolute(parts, names, typing):
+        # A local file with a standard name is almost never what is meant, unless it is spelled out.
+        root = modules.roots(file)[0]
+        spelled = len(parts) > 1 and modules.file_of(parts, root)
+        if parts[0] in STDLIB and not spelled:
+            kind = {"coreModule": True} if parts[0] != "sqlite3" else {}
+            out.append({"module": parts[0], "resolved": parts[0], "dependencyTypes": ["core"] + (["type-only"] if typing else []), **kind})
+            return
+        for root in modules.roots(file):
+            found = modules.targets(parts, names, root)
+            if found is not None:
+                for f in found:
+                    add(f, ".".join(parts), typing)
+                return
+        spec = ".".join(parts)
+        if any(modules.file_of(parts[:1], r) or modules.on_disk(parts, r) for r in modules.roots(file)):
+            missing(spec, typing)
+        else:
+            out.append({"module": spec, "resolved": spec, "dependencyTypes": ["npm", "import"] + (["type-only"] if typing else [])})
+
+    for node, typing in imports(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                absolute(alias.name.split("."), [], typing)
+            continue
+        names = [a.name for a in node.names if a.name != "*"]
+        if not node.level:
+            absolute(node.module.split("."), names, typing)
+            continue
+        spec = "." * node.level + (node.module or "")
+        folder = os.path.dirname(file)
+        base = folder.split("/") if folder else []
+        up = node.level - 1
+        if up > len(base):
+            missing(spec, typing)
+            continue
+        parts = base[: len(base) - up] + (node.module.split(".") if node.module else [])
+        found = modules.targets(parts, names, "")
+        if not found:
+            missing(spec, typing)
+            continue
+        for f in found:
+            add(f, "." * node.level + (node.module or ""), typing)
+    return out
+
+
+def main():
+    request = json.load(sys.stdin)
+    modules = Modules(request["files"], request["folders"])
+    graph, sizes = [], {}
+    for file in request["files"]:
+        text = None
+        try:
+            with tokenize.open(file) as f:
+                text = f.read()
+            tree = ast.parse(text)
+            code, inside = code_lines(text, tree)
+            sizes[file] = {"lines": len(code), "functions": functions(tree, code, inside)}
+            deps = dependencies(file, tree, modules)
+        except (SyntaxError, ValueError, RecursionError, MemoryError, OSError, tokenize.TokenError) as e:
+            if text is None:
+                try:
+                    with open(file, encoding="utf-8", errors="replace") as f:
+                        text = f.read()
+                except (OSError, ValueError):
+                    text = ""
+            rough = sum(1 for line in text.split("\n") if line.strip() and not line.strip().startswith("#"))
+            sizes[file] = {"lines": rough, "functions": [], "error": type(e).__name__}
+            deps = []
+        graph.append({"source": file, "dependencies": deps})
+    json.dump({"version": "%d.%d" % sys.version_info[:2], "modules": graph, "files": sizes}, sys.stdout)
+
+
+if __name__ == "__main__":
+    # Parsing deeply nested code needs a deep stack; a thread can be given one.
+    sys.setrecursionlimit(20_000)
+    try:
+        threading.stack_size(256 * 1024 * 1024)
+    except (ValueError, RuntimeError):
+        pass  # the default will do for ordinary code
+    worker = threading.Thread(target=main)
+    try:
+        worker.start()
+    except RuntimeError:  # no memory for the deep stack
+        main()
+    else:
+        worker.join()

@@ -213,6 +213,81 @@ describe('pre-push checks what is pushed', () => {
     expect(r.code, r.out).toBe(0);
   });
 
+  it.each([['origin', 'master'], ['upstream', 'main']])('P8: the first push of a branch is compared with the main branch of its remote (%s/%s)', (name, main) => {
+    const { dir, git } = gatedRepo();
+    const remote = mkdtempSync(path.join(tmpdir(), 'remote-'));
+    sh(remote, 'git', ['init', '-q', '--bare']);
+    git('remote', 'add', name, remote);
+    expect(git('push', '-q', '--no-verify', name, `main:${main}`).code).toBe(0);
+    git('fetch', '-q', name);
+    git('checkout', '-q', '-b', 'feat');
+    writeFileSync(path.join(dir, 'lib/db/x.ts'), VIOLATION);
+    rmSync(path.join(dir, '.dependency-cruiser-known-violations.json'));
+    const { VITEST: _v, ...noVitest } = process.env;
+    spawnSync('node', ['scripts/arch/check-deps.mjs', '--update', '--init'], { cwd: dir, env: noVitest });
+    git('add', '-A');
+    git('commit', '-q', '--no-verify', '-m', 'v + laundered baseline');
+    const r = git('push', '-q', name, 'feat');
+    expect(r.out).toContain('baseline grown');
+    expect(r.code).not.toBe(0);
+  });
+
+  it.each(['fork/main is behind', 'origin/HEAD is a branch that is behind'])('P9: a clean branch cut from the newest main is not blocked when %s', (which) => {
+    const { dir, git } = gatedRepo();
+    const add = (name: string) => {
+      const r = mkdtempSync(path.join(tmpdir(), 'remote-'));
+      sh(r, 'git', ['init', '-q', '--bare']);
+      git('remote', 'add', name, r);
+    };
+    add('origin');
+    add('fork');
+    git('push', '-q', '--no-verify', 'fork', 'main');
+    git('push', '-q', '--no-verify', 'origin', 'main:develop');
+    // origin/main moves on, with an entry its owner approved
+    writeFileSync(path.join(dir, 'lib/db/x.ts'), VIOLATION);
+    rmSync(path.join(dir, '.dependency-cruiser-known-violations.json'));
+    const { VITEST: _v, ...noVitest } = process.env;
+    spawnSync('node', ['scripts/arch/check-deps.mjs', '--update', '--init'], { cwd: dir, env: noVitest });
+    git('add', '-A');
+    git('commit', '-q', '--no-verify', '-m', 'approved');
+    git('push', '-q', '--no-verify', 'origin', 'main');
+    git('fetch', '-q', '--all');
+    const fork = which.startsWith('fork');
+    if (!fork) git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop');
+    git('checkout', '-q', '-b', 'feat');
+    writeFileSync(path.join(dir, 'lib/domain/d.ts'), 'export const d = 9;\n');
+    git('commit', '-q', '-am', 'fine');
+    const r = git('push', '-q', fork ? 'fork' : 'origin', 'feat');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).not.toContain('skipped');
+  });
+
+  it('P10: a branch that deletes the gate is blocked, even when the fork it goes to never had it', () => {
+    const { dir, git } = gatedRepo();
+    for (const name of ['origin', 'fork']) {
+      const r = mkdtempSync(path.join(tmpdir(), 'remote-'));
+      sh(r, 'git', ['init', '-q', '--bare']);
+      git('remote', 'add', name, r);
+    }
+    const gated = git('rev-parse', 'HEAD').out.trim();
+    // the same history with an older commit from before the gate
+    git('checkout', '-q', '--orphan', 'old');
+    git('rm', '-rq', '--cached', '.');
+    git('add', 'package.json');
+    git('commit', '-q', '--no-verify', '-m', 'before the gate');
+    git('push', '-q', '--no-verify', 'fork', 'old:main');
+    const tree = git('rev-parse', `${gated}^{tree}`).out.trim();
+    const adopted = git('commit-tree', tree, '-p', 'old', '-m', 'adopt').out.trim();
+    git('push', '-q', '--no-verify', 'origin', `${adopted}:refs/heads/main`);
+    git('fetch', '-q', '--all');
+    git('checkout', '-q', '-f', '-b', 'feat', adopted);
+    git('rm', '-rq', 'scripts/arch');
+    git('commit', '-q', '--no-verify', '-m', 'gone');
+    const r = git('push', '-q', 'fork', 'feat');
+    expect(r.out).toContain('the gate was deleted');
+    expect(r.code).not.toBe(0);
+  });
+
   it('P7: no upstream and no origin/main: the full check runs, the ratchet is skipped with a note', () => {
     const { dir, git } = gatedRepo();
     const remote = mkdtempSync(path.join(tmpdir(), 'remote-'));
