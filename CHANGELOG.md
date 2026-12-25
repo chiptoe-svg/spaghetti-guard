@@ -4,15 +4,24 @@
 
 From issue #4, suggestions 1, 2 and 6. No change to the layer checker or its hooks.
 
-- `reference/limits.mjs` with `hooks/limits-gate.sh` and a starter `limits.config.json`: size limits for files and functions, and package, global and `process.env` boundaries, with a list that may only shrink. Works without a layer table. ESLint's stock rules detect; its bulk suppressions were tried and not used (a listed file can keep growing, the list can be regenerated, a rename drops the entry).
-- `limits.mjs --guide` writes a "Where things go" section for CLAUDE.md or AGENTS.md from the settings and the layer table; a stale section blocks the commit.
-- `measure.mjs` reports the largest files and how far database packages, `fetch` and `process.env` are spread, and adds an `also:` line saying whether the limits check fits. The pick itself is unchanged.
-- `docs/ROADMAP.md`: all seven suggestions with pros, cons and challenges.
-- After the first two trials (issue #4):
-  - Function sizes leave out lines that hold only template text. A page-rendering function of 2,222 lines would otherwise be listed forever.
-  - New setting `noFunctionLimit` for files where long functions are normal, such as route registration.
-  - `measure.mjs` leaves comments out, so it and `limits.mjs` give the same file count (compared with ESLint on 1,193 files: no difference). On a flat repo it judges spread by files, not folders. It lists functions over 100 lines when TypeScript is installed, and no longer says "nothing more" when there are some. It says that the `fetch` and `process.env` counts decide nothing.
-- Not yet done: the independent review that a release needs, and more trials (the push hook in a real repo, commit times on a large one).
+- `reference/limits.mjs` with `hooks/limits-gate.sh` and a starter `limits.config.json`: package, global and `process.env` boundaries, and size limits for files and functions. Works without a layer table. ESLint's stock rules detect; the list of today's findings is ours (docs/MAINTAINING.md says which existing lists were tried and why not).
+- **A level for each rule**, block or warn, with three presets: `advise`, `balanced` (default: boundaries block, size warns) and `strict`.
+- **`--replay`**, a forecast: how often each rule would have fired on the repo's recent changes, and what each preset would have refused.
+- `growthAllowance`: a listed file or function may stand a few lines above its number, once.
+- `--guide` writes a "Where things go" section for CLAUDE.md, AGENTS.md or GEMINI.md from the settings and the layer table; an outdated one is refused.
+- `measure.mjs` reports the largest files and functions and how far database packages, `fetch` and `process.env` are spread, and adds an `also:` line saying whether the limits check fits. The pick itself is unchanged, except that minified files no longer count.
+- `docs/ROADMAP.md`: direction, and all seven suggestions with pros, cons and challenges.
+
+Changed by the trials and the two reviews (issues #4 to #10), against the first version of this branch:
+
+- Size warns by default instead of blocking.
+- Closed: rewording a boundary, or loosening settings, let new code into the list; a changed checker went unannounced, and settings changes were announced only at commit; a new branch's list was not compared unless `origin/main` had one; a listed file renamed to a test left silently; self-running functions, `node:` names, backtick and several `require` forms, and `globalThis.process.env` got past.
+- Files are read from git instead of copied out, so repo size, sparse checkouts and skip-worktree flags no longer matter.
+- Template text does not count toward functions; `noFunctionLimit` for route lists; functions are matched by name before size.
+- The generated section survives Prettier. `folders` can be the repo root. `measure.mjs` counts lines as the check does (no difference from ESLint on 1,193 files), judges spread by files on a flat repo, and says when a repo is mostly Python.
+- Tests for limits are skipped in a repo that took only the layer gate.
+- Known and left for later: the layer gate's pre-push also falls back only to `origin/main`.
+- Not yet done: the independent review of this second version.
 
 ## v1.8 (2026-12-24)
 

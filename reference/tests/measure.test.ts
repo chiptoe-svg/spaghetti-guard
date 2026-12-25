@@ -389,6 +389,24 @@ describe('measure.mjs says whether the limits check fits (v1.9)', () => {
     expect(out).toMatch(/^also: nothing pressing.*1 function over 100 lines/m);
     expect(measure(g, ['src'], setup).out).toMatch(/^function sizes: not read \(typescript is not installed here\)$/m);
   });
+  it('on a mostly Python repo, says that Python was not looked at, and leaves minified files out', () => {
+    const g = cruise({ 'app/static/lib.min.js': [], 'app/x.js': [] });
+    const setup = files({ 'app/static/lib.min.js': 'x\n', 'app/x.js': 'x\n', 'app/a.py': '', 'app/b.py': '', 'app/c.py': '' });
+    const r = measure(g, ['app'], setup).out;
+    expect(r).toMatch(/^TS\/JS files: 1;/m);
+    expect(r).toMatch(/^also: not measured — this repo is mostly Python \(3 files\)/m);
+    expect(r).not.toMatch(/also: nothing/);
+  });
+  it('a database package used only under one folder is already contained', () => {
+    const db = { module: 'pg', resolved: 'node_modules/pg/index.js', dependencyTypes: ['npm', 'import'] };
+    const names = ['src/db/i.ts', 'src/db/migrations/1.ts', 'src/a/a.ts', 'src/b/b.ts', 'src/c/c.ts'];
+    const g = cruise(Object.fromEntries(names.map((n) => [n, []])));
+    g.modules.slice(0, 2).forEach((m) => m.dependencies.push(db));
+    const setup = files(Object.fromEntries(names.map((n) => [n, '\n'])));
+    expect(measure(g, ['--json', 'src'], setup).json().limits.suggest).toEqual([]);
+    g.modules[2]!.dependencies.push(db);
+    expect(measure(g, ['--json', 'src'], setup).json().limits.suggest).toEqual(['package boundaries']);
+  });
   it('says that the fetch and process.env counts decide nothing', () => {
     expect(measure(cruise({ 'src/a.ts': [] }), ['src'], files({ 'src/a.ts': '\n' })).out).toMatch(/\(a text search, for information: not used for "also:"\)$/m);
   });

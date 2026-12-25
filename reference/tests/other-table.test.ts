@@ -2,7 +2,7 @@
 // its own table, its own alias and a different test-file pattern. Only the TABLE is swapped in
 // layers.cjs, which is all SKILL.md tells an adopting repo to edit, so these tests hold
 // whatever table this repo uses.
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -104,7 +104,7 @@ describe('the gate on a src/ layout with its own table', () => {
     for (const n of ['Core', 'Store', 'Features', 'Screens']) expect(md).toContain(n);
   });
 
-  it('shares its hooks with the limits check, wired the way SKILL.md says; both still block a push', () => {
+  it.runIf(existsSync(path.join(ROOT, 'scripts/arch/limits.mjs')) && existsSync(path.join(ROOT, 'node_modules/eslint')))('shares its hooks with the limits check, wired the way SKILL.md says; both still block a push', () => {
     const { dir, git, write } = srcRepo();
     const call = (mode: string) => `"$(dirname "$0")/limits-gate.sh" ${mode} || exit 1\n`;
     const hook = (name: string, lines: string) => {
@@ -113,12 +113,12 @@ describe('the gate on a src/ layout with its own table', () => {
     };
     hook('pre-commit', call('commit'));
     hook('pre-merge-commit', call('commit'));
-    hook('pre-push', `refs=$(cat)\nprintf '%s\\n' "$refs" | ${call('push')}exec <<REFS\n$refs\nREFS\n`);
-    write('limits.config.json', '{ "folders": ["src"], "maxFileLines": 20 }\n');
+    hook('pre-push', `refs=$(cat)\nprintf '%s\\n' "$refs" | ${call('push "$1"')}exec <<REFS\n$refs\nREFS\n`);
+    write('limits.config.json', '{ "levels": "strict", "folders": ["src"], "maxFileLines": 20 }\n');
     const run = (...a: string[]) => spawnSync('node', ['scripts/arch/limits.mjs', ...a], { cwd: dir, encoding: 'utf8' });
     expect(run('--update', '--init').status).toBe(0);
     expect(run('--guide').status).toBe(0);
-    expect(readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).toContain('Core: `src/core`');
+    expect(readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8')).toContain('0: Core, `src/core`');
     git('add', '-A');
     const c = git('commit', '-q', '-m', 'limits');
     expect(c.code, c.out).toBe(0);

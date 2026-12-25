@@ -29,11 +29,11 @@ The full guard below earns its keep in a single-package app with real layers (da
 
 The mess in many AI-written apps is not the imports. It is files that only ever get longer, and database, network and settings access scattered through all of them. A second, lighter check covers that, on any TypeScript or JavaScript layout:
 
-- **Size limits** for files and functions. Those already over may not grow.
-- **Package boundaries:** only `src/db` may import the database package, for example.
+- **Package boundaries:** only `src/db` may import the database package, for example. Blocks a commit by default.
+- **Size limits** for files and functions, and a warning when one that is already too long keeps growing.
 - **A "where things go" section** for CLAUDE.md, so an agent knows the rules before it writes.
 
-It keeps a list of today's violations that may only shrink, like the full guard. The measuring step says whether a repo needs it. [docs/ROADMAP.md](docs/ROADMAP.md) covers what may come next.
+You choose how firm it is: `advise` only warns, `balanced` (the default) blocks the rules that are nearly always right, `strict` blocks them all. Each rule can also be set on its own. Before you choose, a forecast replays the repo's recent history and says how many changes each setting would have refused; on one 385-file repo that was 1% for `balanced` and 24% for `strict`. The measuring step says whether a repo needs any of this. [docs/ROADMAP.md](docs/ROADMAP.md) covers what may come next.
 
 ## What the full guard does (spaghetti between files)
 

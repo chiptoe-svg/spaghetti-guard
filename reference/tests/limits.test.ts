@@ -1,6 +1,6 @@
 // scripts/arch/limits.mjs and .githooks/limits-gate.sh on a flat repo, through real git commits
 // and pushes. Brings its own settings, so it does not depend on this repo's.
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,8 @@ vi.setConfig({ testTimeout: 60_000 });
 
 const ROOT = path.resolve(__dirname, '../..');
 const LIST = '.limits-baseline.json';
+// A repo that took only the layer gate has neither the script nor ESLint: nothing to test there.
+const HERE = existsSync(path.join(ROOT, 'scripts/arch/limits.mjs')) && existsSync(path.join(ROOT, 'node_modules/eslint'));
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -22,11 +24,12 @@ const temp = () => {
 
 type Config = Record<string, unknown>;
 const CONFIG: Config = {
+  levels: 'strict',
   folders: ['src'],
   maxFileLines: 20,
   maxFunctionLines: 8,
   boundaries: [
-    { name: 'database', packages: ['pg', '@scope/db'], only: ['src/db'], why: 'One place for queries.' },
+    { name: 'database', packages: ['pg', '@scope/db', 'sqlite'], only: ['src/db'], why: 'One place for queries.' },
     { name: 'network', globals: ['fetch'], only: ['src/api.ts'] },
     { name: 'settings', env: true, only: ['src/config.ts'] },
   ],
@@ -59,7 +62,7 @@ function repo(config: Config = CONFIG, extra: Record<string, string> = {}) {
   put('scripts/arch/limits.mjs', readFileSync(path.join(ROOT, 'scripts/arch/limits.mjs'), 'utf8'));
   mkdirSync(path.join(dir, '.githooks'));
   cpSync(path.join(ROOT, '.githooks/limits-gate.sh'), path.join(dir, '.githooks/limits-gate.sh'));
-  for (const [hook, mode] of [['pre-commit', 'commit'], ['pre-merge-commit', 'commit'], ['pre-push', 'push']]) {
+  for (const [hook, mode] of [['pre-commit', 'commit'], ['pre-merge-commit', 'commit'], ['pre-push', 'push "$1"']]) {
     writeFileSync(path.join(dir, '.githooks', hook!), `#!/bin/sh\n"$(dirname "$0")/limits-gate.sh" ${mode} || exit 1\n`, { mode: 0o755 });
   }
   symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'));
@@ -79,7 +82,7 @@ function repo(config: Config = CONFIG, extra: Record<string, string> = {}) {
   return { dir, run, git, limits, put, read, commit, settings, list: () => JSON.parse(read(LIST)) };
 }
 
-describe('the list of today', () => {
+describe.runIf(HERE)('the list of today', () => {
   it('holds exactly what is over a limit or across a boundary, and allowed folders are not in it', () => {
     const r = repo();
     expect(r.list()).toEqual({ 'src/big.ts': { fileLines: 30 }, 'src/old.ts': { boundaries: { database: 1 } } });
@@ -92,9 +95,17 @@ describe('the list of today', () => {
   });
 });
 
-describe('a commit is blocked when', () => {
+describe.runIf(HERE)('a commit is blocked when', () => {
   it.each([
-    ['a listed file grows by one line', 'src/big.ts', lines(31), 'file-too-long src/big.ts: 31 lines of code, the list allows 30'],
+    ['a self-running function is over the limit', 'src/f.ts', `(async () => {\n${'  void 0;\n'.repeat(7)}})();\n`, 'Async arrow function, 9 lines of code'],
+    ['a node: spelling of a package is imported', 'src/x.ts', "import { DatabaseSync } from 'node:sqlite';\nexport const p = DatabaseSync;\n", 'boundary database'],
+    ['a package is imported with backticks', 'src/x.ts', 'export const p = () => import(`pg`);\n', 'boundary database'],
+    ['a package is required with backticks', 'src/x.cjs', 'module.exports = require(`pg`);\n', 'boundary database'],
+    ['module.require is used', 'src/x.cjs', "module.exports = module.require('pg');\n", 'boundary database'],
+    ['require.call is used', 'src/x.cjs', "module.exports = require.call(null, 'pg');\n", 'boundary database'],
+    ['createRequire is used under a usual name', 'src/x.ts', "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nexport const p = req('pg');\n", 'boundary database'],
+    ['globalThis.process.env is read', 'src/x.ts', 'export const p = globalThis.process.env.P;\n', 'boundary settings'],
+    ['env is taken from require(process)', 'src/x.cjs', "const { env } = require('process');\nmodule.exports = env.P;\n", 'boundary settings'],
     ['a new file is over the limit', 'src/new.ts', lines(21), 'file-too-long src/new.ts: 21 lines of code, the limit is 20'],
     ['a function is over the limit', 'src/f.ts', fn('long', 9), "function-too-long src/f.ts: Function 'long', 9 lines of code, the limit is 8"],
     ['a JSX file is over the limit', 'src/v.jsx', `${lines(21)}export const V = () => <b>x</b>;\n`, 'file-too-long src/v.jsx: 22'],
@@ -110,7 +121,7 @@ describe('a commit is blocked when', () => {
     ['a package is required', 'src/x.cjs', "module.exports = require('pg');\n", 'boundary database'],
     ['a package is import = required', 'src/x.cts', "import pg = require('pg');\nexport = pg;\n", 'boundary database'],
     ['a value comes along with a type', 'src/x.ts', "import { type A, Pool } from 'pg';\nexport const p: A = Pool;\n", 'boundary database'],
-    ['fetch is called', 'src/x.ts', "export const p = () => fetch('/y');\n", 'boundary network src/x.ts:1: 1 use(s) of fetch'],
+    ['fetch is called', 'src/x.ts', "export const p = () => fetch('/y');\n", 'boundary network src/x.ts:1: 1 import(s) or use(s) of fetch'],
     ['window.fetch is called', 'src/x.ts', "export const p = () => window.fetch('/y');\n", 'boundary network'],
     ['process.env is read', 'src/x.ts', 'export const p = process.env.P;\n', 'boundary settings'],
     ['process.env is destructured', 'src/x.ts', 'export const { env } = process;\n', 'boundary settings'],
@@ -178,7 +189,7 @@ describe('a commit is blocked when', () => {
   });
 });
 
-describe('what is let through', () => {
+describe.runIf(HERE)('what is let through', () => {
   it.each([
     ['a type-only import', 'src/x.ts', "import type { Pool } from 'pg';\nexport type P = Pool;\n"],
     ['an inline type import', 'src/x.ts', "import { type Pool } from 'pg';\nexport type P = Pool;\n"],
@@ -196,7 +207,7 @@ describe('what is let through', () => {
   });
 });
 
-describe('the list may only shrink', () => {
+describe.runIf(HERE)('the list may only shrink', () => {
   it('--update refuses growth and leaves the list alone; --init is refused once committed', () => {
     const r = repo();
     const before = r.read(LIST);
@@ -206,6 +217,13 @@ describe('the list may only shrink', () => {
     expect(u.out).toContain('would grow');
     expect(r.limits('--update', '--init').out).toContain('--init is refused');
     expect(r.read(LIST)).toBe(before);
+  });
+  it('a list raised by hand is put back by --update', () => {
+    const r = repo();
+    r.put(LIST, JSON.stringify({ ...r.list(), 'src/big.ts': { fileLines: 90 } }));
+    r.put('src/big.ts', lines(40));
+    r.limits('--update');
+    expect(r.list()['src/big.ts']).toEqual({ fileLines: 30 });
   });
   it('a hand-edited list is refused', () => {
     const r = repo();
@@ -262,7 +280,271 @@ describe('the list may only shrink', () => {
   });
 });
 
-describe('changing the settings', () => {
+describe.runIf(HERE)('growth of listed code', () => {
+  /** A repo with a bare remote that has main. */
+  const pushed = (config: Config, extra = {}) => {
+    const r = repo(config, extra);
+    const bare = temp();
+    r.run('git', ['init', '-q', '--bare', bare]);
+    r.git('remote', 'add', 'origin', bare);
+    const p = r.git('push', '-q', '-u', 'origin', 'main');
+    expect(p.code, p.out).toBe(0);
+    return r;
+  };
+  it('past the allowance: a warning at commit, refused at push, fine again once it is back', () => {
+    const r = pushed(CONFIG);
+    r.put('src/big.ts', lines(31));
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+    expect(c.out).toContain('warning: file-too-long src/big.ts: 31 lines of code, the list allows 30');
+    const p = r.git('push', '-q');
+    expect(p.out).toContain('file-too-long src/big.ts: 31 lines of code, the list allows 30');
+    expect(p.code).not.toBe(0);
+    r.put('src/big.ts', lines(30));
+    expect(r.commit().code).toBe(0);
+    const ok = r.git('push', '-q');
+    expect(ok.code, ok.out).toBe(0);
+  });
+  it('within the allowance it passes, but the number never rises, so the allowance is spent once', () => {
+    const r = pushed({ ...CONFIG, growthAllowance: 5 }, { 'src/f.ts': fn('long', 12) });
+    r.put('src/big.ts', lines(35));
+    r.put('src/f.ts', fn('long', 17));
+    expect(r.limits().out).toContain('limits ok (2 listed within the allowance)');
+    expect(r.limits('--update').code).toBe(0);
+    expect(r.list()['src/big.ts']).toEqual({ fileLines: 30 });
+    const c = r.commit();
+    expect(c.out).not.toContain('warning');
+    const p = r.git('push', '-q');
+    expect(p.code, p.out).toBe(0);
+    r.put('src/big.ts', lines(36));
+    expect(r.commit().out).toContain('36 lines of code, the list allows 30 and 5 on top');
+    expect(r.git('push', '-q').code).not.toBe(0);
+  });
+  it('the allowance is not for new code', () => {
+    const r = repo({ ...CONFIG, growthAllowance: 5 });
+    r.put('src/new.ts', lines(21));
+    expect(r.commit().code).not.toBe(0);
+  });
+  it('shrinking one named function does not let another grow to its size', () => {
+    const r = repo(CONFIG, { 'src/f.ts': fn('one', 30) + fn('two', 12) });
+    r.settings({ ...CONFIG, maxFileLines: 100 });
+    r.put('src/f.ts', fn('one', 12) + fn('two', 30));
+    expect(r.limits().out).toContain("Function 'two', 30 lines of code, the list allows 12");
+  });
+});
+
+describe.runIf(HERE)('the ways around it that the v1.9 reviews found', () => {
+  it('rewording a boundary does not let new uses in', () => {
+    const r = repo();
+    r.put('src/x.ts', "import 'pg';\n");
+    r.settings({ ...CONFIG, boundaries: (CONFIG.boundaries as { name: string }[]).map((b) => ({ ...b, why: 'Reworded.' })) });
+    expect(r.limits('--update').out).toContain('would grow');
+    r.put(LIST, JSON.stringify({ ...r.list(), 'src/x.ts': { boundaries: { database: 1 } } }));
+    const c = r.commit();
+    expect(c.out).toContain('list grown');
+    expect(c.code).not.toBe(0);
+  });
+  it.each([
+    ['a new folder', { folders: ['src', 'lib'] }, 'lib/new.ts', lines(21)],
+    ['a lower limit', { maxFileLines: 10 }, 'src/new.ts', lines(15)],
+    ['a new boundary', { boundaries: [...(CONFIG.boundaries as object[]), { name: 'http', packages: ['axios'], only: ['src/api.ts'] }] }, 'src/new.ts', "import 'axios';\n"],
+  ])('new code cannot arrive with the settings that would list it: %s', (_name, change, file, code) => {
+    const r = repo(CONFIG, { [file.replace('new', 'had')]: code });
+    r.settings({ ...CONFIG, ...change });
+    expect(r.limits('--update').code).toBe(0); // what was already committed may be listed
+    expect(r.list()).toHaveProperty([file.replace('new', 'had')]);
+    r.put(file, code);
+    expect(r.limits('--update').out).toContain('would grow');
+    r.put(LIST, JSON.stringify({ ...r.list(), [file]: r.list()[file.replace('new', 'had')] }));
+    const c = r.commit();
+    expect(c.out).toContain('list grown');
+    expect(c.code).not.toBe(0);
+  });
+  it('a changed checker, hook or setting is announced at commit and at push', () => {
+    const r = repo();
+    const bare = temp();
+    r.run('git', ['init', '-q', '--bare', bare]);
+    r.git('remote', 'add', 'origin', bare);
+    r.git('push', '-q', '-u', 'origin', 'main');
+    r.put('scripts/arch/limits.mjs', "console.log('limits ok');\n");
+    const notice = '!!! scripts/arch/limits.mjs changed in this commit: the owner must approve this';
+    expect(r.commit().out).toContain(notice);
+    expect(r.git('push', '-q').out).toContain(notice.replace('commit', 'push'));
+    const s = repo();
+    s.git('remote', 'add', 'origin', bare);
+    s.git('push', '-q', '-f', '-u', 'origin', 'main');
+    s.settings({ ...CONFIG, maxFileLines: 40 });
+    s.git('add', '-A');
+    s.git('commit', '-q', '--no-verify', '-m', 'x');
+    expect(s.git('push', '-q').out).toContain('!!! limits.config.json changed in this push');
+  });
+  it('a listed file that is renamed to a test, or ignored, is announced', () => {
+    const r = repo();
+    r.git('mv', 'src/big.ts', 'src/big.spec.ts');
+    r.limits('--update');
+    expect(r.commit().out).toContain('!!! src/big.spec.ts was on the list and is no longer checked');
+    const s = repo();
+    s.settings({ ...CONFIG, ignore: ['src/big.ts'] });
+    s.limits('--update');
+    expect(s.commit().out).toContain('!!! src/big.ts was on the list and is no longer checked');
+  });
+  it.each([
+    ['the remote main branch is called master', 'origin', 'main:master', true],
+    ['the remote is not called origin', 'upstream', 'main:main', true],
+    ['the remote has nothing yet', 'origin', '', false],
+  ])('a list grown on a new branch is refused when %s', (_name, remote, first, tracked) => {
+    const r = repo();
+    const bare = temp();
+    r.run('git', ['init', '-q', '--bare', bare]);
+    r.git('remote', 'add', remote, bare);
+    if (first) {
+      const p = r.git('push', '-q', remote, first);
+      expect(p.code, p.out).toBe(0);
+    }
+    if (tracked) r.git('fetch', '-q', remote);
+    r.git('switch', '-q', '-c', 'feat');
+    r.put('src/big.ts', lines(40));
+    r.put(LIST, JSON.stringify({ ...r.list(), 'src/big.ts': { fileLines: 40 } }));
+    r.git('add', '-A');
+    r.git('commit', '-q', '--no-verify', '-m', 'x');
+    const p = r.git('push', '-q', remote, 'feat');
+    expect(p.out).toContain('list grown');
+    expect(p.code).not.toBe(0);
+  });
+  it('a staged file marked skip-worktree is still checked', () => {
+    const r = repo();
+    r.put('src/new.ts', lines(21));
+    r.git('add', '-A');
+    r.git('update-index', '--skip-worktree', 'src/new.ts');
+    expect(r.git('commit', '-q', '-m', 'x').code).not.toBe(0);
+  });
+});
+
+it.runIf(HERE)('merging a branch that brought its own list entries in is not growth', () => {
+  const r = repo();
+  r.git('switch', '-q', '-c', 'side');
+  r.put('side.md', 'x\n');
+  expect(r.commit().code).toBe(0);
+  r.git('switch', '-q', 'main');
+  r.put('lib/a.ts', lines(25));
+  expect(r.commit().code).toBe(0);
+  r.settings({ ...CONFIG, folders: ['src', 'lib'] });
+  expect(r.limits('--update').code).toBe(0);
+  expect(r.commit().code).toBe(0);
+  r.git('switch', '-q', 'side');
+  const m = r.git('merge', '--no-edit', 'main');
+  expect(m.code, m.out).toBe(0);
+});
+
+it.runIf(HERE)('folders can be the repo root; the check leaves its own files and minified ones alone', () => {
+  const r = repo({ ...CONFIG, folders: ['.'] }, { 'root.ts': lines(22), 'public/lib.min.js': lines(50) });
+  expect(Object.keys(r.list())).toEqual(['root.ts', 'src/big.ts', 'src/old.ts']);
+});
+
+it.runIf(HERE)('--replay says how often recent changes would have been refused, for several allowances', () => {
+  const r = repo();
+  for (const n of [31, 32, 45]) {
+    r.put('src/big.ts', lines(n));
+    r.commit();
+  }
+  r.put('src/new.ts', lines(21));
+  r.git('add', '-A');
+  r.git('commit', '-q', '--no-verify', '-m', 'x');
+  const out = r.limits('--replay', '4').out;
+  expect(out).toContain('replayed the last 4 changes');
+  expect(out).toContain('a new file over the limit: 1 of 4 (25%) -> warn');
+  expect(out).toContain('boundary database: 0 of 4 (0%) -> seldom enough to block');
+  expect(out).toContain('growth of a listed file or function: 3 of 4 (75%) -> warn');
+  expect(out).toContain('0: 75%, 10: 25%, 20: 0%, 50: 0% (the settings: 0)');
+  expect(out).toContain('grew most often: src/big.ts (3)');
+  expect(out).toMatch(/advise: 0 of 4 \(0%\)\n {2}balanced: 0 of 4 \(0%\)\n {2}strict: 4 of 4 \(100%\)/);
+});
+
+it.runIf(HERE)('says when this clone does not run the hooks', () => {
+  const r = repo();
+  expect(r.limits().out).not.toContain('note:');
+  r.git('config', '--unset', 'core.hooksPath');
+  expect(r.limits().out).toContain("note: this clone's pre-commit hook does not call limits-gate.sh");
+});
+
+describe.runIf(HERE)('levels', () => {
+  const at = (levels: unknown): Config => ({ ...CONFIG, levels });
+  const remote = (r: ReturnType<typeof repo>) => {
+    const bare = temp();
+    r.run('git', ['init', '-q', '--bare', bare]);
+    r.git('remote', 'add', 'origin', bare);
+    r.git('push', '-q', '-u', 'origin', 'main');
+  };
+  it('balanced, the default: size warns at commit and push, a boundary blocks', () => {
+    const { levels: _levels, ...noLevels } = CONFIG;
+    const r = repo(noLevels);
+    remote(r);
+    r.put('src/big.ts', lines(60));
+    r.put('src/new.ts', lines(21) + fn('long', 9));
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+    for (const m of ['warning: file-too-long src/big.ts', 'warning: file-too-long src/new.ts', 'warning: function-too-long src/new.ts']) expect(c.out).toContain(m);
+    const p = r.git('push', '-q');
+    expect(p.code, p.out).toBe(0);
+    expect(p.out).toContain('warning: file-too-long src/big.ts');
+    r.put('src/x.ts', "import 'pg';\n");
+    const b = r.commit();
+    expect(b.out).toContain('boundary database src/x.ts');
+    expect(b.code).not.toBe(0);
+  });
+  it('a rule that warns speaks only about files the commit touches, and its list is not a promise', () => {
+    const r = repo(at('balanced'));
+    r.put('src/new.ts', lines(21));
+    expect(r.commit().out).toContain('warning: file-too-long src/new.ts');
+    r.put('src/other.ts', lines(2));
+    expect(r.commit().out).not.toContain('warning');
+    r.git('mv', 'src/big.ts', 'src/large.ts'); // no list upkeep needed for size alone
+    const m = r.commit();
+    expect(m.code, m.out).toBe(0);
+    expect(r.limits('--update').code).toBe(0);
+    expect(r.list()['src/new.ts']).toEqual({ fileLines: 21 });
+    expect(r.commit().code).toBe(0);
+  });
+  it('advise never stops a commit, not even when the check cannot run', () => {
+    const r = repo(at('advise'));
+    r.put('src/x.ts', "import 'pg';\n");
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+    expect(c.out).toContain('warning: boundary database src/x.ts');
+    r.put('src/y.ts', 'export const = ;\n');
+    const e = r.commit();
+    expect(e.code, e.out).toBe(0);
+    expect(e.out).toContain('warning: limits check could not run: cannot read src/y.ts');
+  });
+  it('one rule, or one boundary, can have its own level, and loosening one is announced', () => {
+    const r = repo(at({ newFile: 'block' }));
+    r.put('src/new.ts', lines(21));
+    expect(r.commit().code).not.toBe(0);
+    r.git('rm', '-q', '-f', 'src/new.ts');
+    r.settings({ ...at({}), boundaries: (CONFIG.boundaries as { name: string }[]).map((b) => (b.name === 'settings' ? { ...b, level: 'warn' } : b)) });
+    r.put('src/x.ts', 'export const p = process.env.P;\n');
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+    expect(c.out).toContain('warning: boundary settings src/x.ts');
+    expect(c.out).toContain('!!! newFile no longer blocks (warn): the owner must approve this');
+    expect(c.out).toContain('!!! boundary settings no longer blocks (warn): the owner must approve this');
+  });
+  it.each([['loose', 'levels must be advise, balanced, strict'], [{ size: 'warn' }, 'unknown level "size"'], [{ growth: 'maybe' }, 'growth must be block or warn']])('bad levels stop the check: %j', (levels, message) => {
+    const r = repo();
+    r.settings(at(levels));
+    expect(r.limits().out).toContain(message);
+  });
+  it('the guide says what is refused and what to do with a warning', () => {
+    const r = repo(at('balanced'));
+    r.limits('--guide');
+    const t = r.read('CLAUDE.md');
+    expect(t).toContain('The git hooks refuse: a use across the database boundary; ');
+    expect(t).not.toContain('refuse: a new file');
+    expect(t).toContain('start with `warning:`');
+  });
+});
+
+describe.runIf(HERE)('changing the settings', () => {
   it('a lowered limit and a new boundary may enter the list, with a notice', () => {
     const r = repo(CONFIG, { 'src/mid.ts': lines(15), 'src/ax.ts': "import axios from 'axios';\nexport const a = axios;\n" });
     r.settings({ ...CONFIG, maxFileLines: 10, boundaries: [...(CONFIG.boundaries as object[]), { name: 'http', packages: ['axios'], only: ['src/api.ts'] }] });
@@ -295,7 +577,7 @@ describe('changing the settings', () => {
   });
 });
 
-describe('hooks', () => {
+describe.runIf(HERE)('hooks', () => {
   it('the index is judged, not the working copy, and with the checker from the index', () => {
     const r = repo();
     r.put('src/new.ts', lines(21));
@@ -373,7 +655,7 @@ describe('hooks', () => {
   });
 });
 
-describe('--guide', () => {
+describe.runIf(HERE)('--guide', () => {
   it('adds the section, keeps the rest, is idempotent, and a stale one blocks', () => {
     const r = repo();
     r.put('CLAUDE.md', '# Mine\n\nKeep this.\n');
@@ -381,7 +663,7 @@ describe('--guide', () => {
     const text = r.read('CLAUDE.md');
     expect(text).toContain('Keep this.');
     expect(text).toContain('- `src/db`: queries');
-    expect(text).toContain('Only `src/db` may import `pg` or import `@scope/db`. One place for queries.');
+    expect(text).toContain('Only `src/db` may import `pg` or import `@scope/db` or import `sqlite`. One place for queries.');
     expect(text).toContain('20 lines of code per file, 8 per function');
     r.limits('--guide');
     expect(r.read('CLAUDE.md')).toBe(text);
@@ -394,7 +676,14 @@ describe('--guide', () => {
     expect(r.commit().code).toBe(0);
     expect(r.read('CLAUDE.md').startsWith('# Mine\n\nKeep this.\n')).toBe(true);
   });
-  it('writes only Markdown', () => {
-    expect(repo().limits('--guide', 'src/api.ts').code).toBe(1);
+  it('writes only guide files inside the repo, checks them wherever they are, and does not mind blank lines', () => {
+    const r = repo(CONFIG, { 'docs/x.md': 'x\n' });
+    for (const f of ['src/api.ts', 'docs/x.md', '../CLAUDE.md']) expect(r.limits('--guide', f).code).toBe(1);
+    expect(r.limits('--guide', 'docs/AGENTS.md').code).toBe(0);
+    r.put('docs/AGENTS.md', r.read('docs/AGENTS.md').replaceAll('\n', '\n\n'));
+    const ok = r.commit();
+    expect(ok.code, ok.out).toBe(0);
+    r.settings({ ...CONFIG, places: {} });
+    expect(r.commit().out).toContain('docs/AGENTS.md: the "Where things go" section does not match');
   });
 });

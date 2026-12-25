@@ -1,32 +1,42 @@
 # Roadmap
 
-From issue #4: clean up, and keep from coming back, the spaghetti in vibe-coded apps. Import layers cover one kind of mess. This page takes the issue's seven suggestions one at a time.
+## Direction (decided 2026-12-25, after five trial reports)
 
-"Trial" below means NanoClaw at its 2026-12-24 state (`src`, `setup` and `scripts`: 428 TypeScript files without tests). One repo is a data point, not proof.
+**An advisor first, with a small guard, and the owner chooses how firm.**
 
-| # | Item | Release | State |
-|---|---|---|---|
-| 1 | Size limits | v1.9 | built, in trial |
-| 2 | Package boundaries | v1.9 | built, in trial |
-| 6 | "Where things go" section for agents | v1.9 | built, in trial |
-| 3 | Copy detection | v1.10 | tool tried |
-| 4 | Dead code | v1.10 | tool tried; report only at first |
-| 7 | Trend command | v1.10 | not started |
-| 5 | Restructuring plan for flat repos | its own project | not started |
+- **What helped in the trials was measuring and cleaning up.** None of the repos that reported kept the first version of the size check, which blocked every bit of growth: it would have refused 54% of commits in one app and 69% in another. One of them had gone from 2 import loops to 0 with `cleanup.md` alone.
+- **Rules that are nearly always right can block:** import loops, layers, package boundaries. In the same replays a database boundary fired on 0 of 373 commits and 1 of 39.
+- **Judgment calls warn,** and the owner can make them block: file size, function size, growth.
+- **The repo's own history decides,** through the forecast, not a guess.
+- **No new checks for now.** First let a few repos live with this one. Copy detection and dead code, when they come, start as reports.
 
-Two rules hold for all of them:
+**Open question:** do agents act on warnings? If not, `balanced` is only a boundary check with extra output. The next trials should count warnings printed against warnings acted on.
 
-- **Measure first.** Each check comes with a number from `measure.mjs`, or its own dry run, that says whether the repo needs it. Seven checks everywhere would be the overhead this skill warns about.
-- **Stock tool to detect, our code only for what it lacks.**
+## The seven suggestions of issue #4
+
+"Trial" below means NanoClaw at its 2026-12-24 state (`src`, `setup` and `scripts`: 428 TypeScript files without tests) unless it names another. One repo is a data point, not proof.
+
+| # | Item | State |
+|---|---|---|
+| 1 | Size limits | v1.9, warn by default |
+| 2 | Package boundaries | v1.9, block by default |
+| 6 | "Where things go" section for agents | v1.9 |
+| 7 | Trend report | next, after v1.9 has been lived with |
+| 3 | Copy detection | later, as a report |
+| 4 | Dead code | later, as a report |
+| 5 | Restructuring plan for flat repos | its own project |
+
+Also waiting: a warn level for the layer gate, if someone needs it; Python file and function sizes (#5).
 
 ## 1. Size limits (v1.9)
 
-Files and functions have a limit. Today's oversized ones are listed and may not grow.
+Files and functions have a limit. Today's oversized ones are listed, and growth past the list is reported or refused.
 
 - **Pros:** hits the most common failure directly; needs no layer table; works on a flat repo. Detection is stock ESLint.
 - **Cons:** length is a stand-in for complexity: a long table of data is fine, and a short function can be a mess. A limit can push an agent to split a file at a bad place just to pass.
 - **Challenges:** ESLint's own list of accepted violations counts violations, not lines, so a listed file could keep growing (tested). We keep our own list. The starting limits, 500 and 100, are judgment; on NanoClaw they listed 20 files and 49 functions, against 45 and 195 at 300 and 50. Two trial apps found the file limit right and the function limit noisier: page templates (now left out) and route lists (now a setting).
-- **Settle in the trial:** are 500 and 100 right? Do agents split files sensibly, or shuffle lines?
+- **What the forecast says:** on NanoClaw's last 200 changes, growth fired on 42% with no allowance and 16% with 20 lines; `balanced` would have refused 1%, `strict` 24%.
+- **Still open:** do agents act on a warning? Do they split files sensibly, or shuffle lines?
 
 ## 2. Package boundaries (v1.9)
 
@@ -46,7 +56,7 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 - **Challenges:** whether it changes what agents do is unproven.
 - **Settle in the trial:** are there fewer blocked commits with the section than without?
 
-## 3. Copy detection (v1.10)
+## 3. Copy detection (later, as a report)
 
 [jscpd](https://github.com/kucherenko/jscpd) for copied blocks. The message should name the existing copy.
 
@@ -55,7 +65,7 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 - **Challenges:** the threshold. The trial found 76 copies at 50 tokens and 8 at 100, the longest 23 lines. Its list can be regenerated to absorb a new copy, so it needs a guard. Some repetition is better than a bad shared helper.
 - **First step:** run it on two or three real apps and read the hits by hand.
 
-## 4. Dead code (v1.10)
+## 4. Dead code (later, as a report)
 
 [knip](https://knip.dev) for unused files, exports and dependencies.
 
@@ -64,7 +74,7 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 - **Challenges:** false alarms. Unconfigured, it called 387 files and 259 exports in NanoClaw unused. We have not checked how many really are; the repo loads files in ways knip has to be told about. Each repo needs setup before the numbers mean anything.
 - **First step:** a report the owner reads. Block commits only on a repo where the report has been clean for a while.
 
-## 7. Trend command (v1.10)
+## 7. Trend report (next)
 
 One command that prints the counts over time from the lists' git history.
 

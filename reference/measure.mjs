@@ -268,7 +268,7 @@ function measureGraph(json, folders, { withTests = false } = {}) {
       skippedComponentFiles++;
       continue;
     }
-    if (!CODE.test(m.source)) continue;
+    if (!CODE.test(m.source) || /\.min\.[cm]?js$/.test(m.source)) continue; // minified: somebody else's
     if (!withTests && TEST.test(m.source)) {
       testFilesLeftOut++;
       continue;
@@ -499,13 +499,22 @@ function measureLimits(json, files, flat) {
   functions.sort((a, b) => b.lines - a.lines || (a.file < b.file ? -1 : 1));
   const suggest = [];
   if (over > 0) suggest.push('size limits');
-  const isSpread = (d) => (flat ? d.files >= SPREAD_FILES : d.folders > 1);
+  // Several folders, but all inside one that holds less than half the code (src/db and
+  // src/db/migrations): already contained.
+  const contained = (name) => {
+    const dirs = [...users.get(name)].map((f) => path.posix.dirname(f).split('/'));
+    let n = 0;
+    while (dirs.every((d) => d[n] !== undefined && d[n] === dirs[0][n])) n++;
+    const common = `${dirs[0].slice(0, n).join('/')}/`;
+    return n > 0 && files.filter((f) => f.startsWith(common)).length < files.length / 2;
+  };
+  const isSpread = (d) => (flat ? d.files >= SPREAD_FILES : d.folders > 1 && !contained(d.package));
   if (databases.some(isSpread)) suggest.push('package boundaries');
   for (const d of databases) d.spread = isSpread(d);
   return { maxFileLines: MAX_FILE_LINES, flat, over, largest: sizes.slice(0, 5), functions: ts && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest };
 }
 
-function limitsText(l) {
+function limitsText(l, python) {
   const at = (s) => plural(s.files, 'file') + (l.flat ? '' : ` in ${plural(s.folders, 'folder')}`);
   const lines = [];
   if (l.over === null) lines.push('file sizes: not read (the files are not here)');
@@ -528,7 +537,8 @@ function limitsText(l) {
   // of routes or page templates, where long is normal.
   const long = l.functions?.over ? `${plural(l.functions.over, 'function')} over ${l.functions.maxFunctionLines} lines` : '';
   let also;
-  if (why.length > 0) also = `also: ${why.join('; ')}${long ? ` (and ${long})` : ''}. See "Limits" in SKILL.md; it stacks with any pick above`;
+  if (python > 0) also = `also: not measured — this repo is mostly Python (${plural(python, 'file')}), and sizes and database spread were read only from the TS/JS files`;
+  else if (why.length > 0) also = `also: ${why.join('; ')}${long ? ` (and ${long})` : ''}. See "Limits" in SKILL.md; it stacks with any pick above`;
   else if (long) also = `also: nothing pressing; no long file or spread database package seen, but ${long}. Read them: one that does several jobs is worth splitting, a list of routes is not`;
   else also = 'also: nothing more; no file over the limit seen and no database package spread around';
   return { lines, also };
@@ -627,7 +637,7 @@ function text(r) {
     if (byWeight.length > EDGES_SHOWN) lines.push(`    ... and ${byWeight.length - EDGES_SHOWN} more edges (full list in --json)`);
   }
   lines.push('upward imports: not measured (they need a layer table; none is invented here)');
-  const limits = limitsText(r.limits);
+  const limits = limitsText(r.limits, r.pythonFiles > r.files ? r.pythonFiles : 0);
   lines.push(...limits.lines);
   lines.push('');
   lines.push(`pick: ${r.pick.pick} — ${r.pick.reason}`);
