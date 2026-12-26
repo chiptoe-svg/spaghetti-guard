@@ -20,7 +20,8 @@ import threading
 import tokenize
 
 SKIP = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING, tokenize.ENDMARKER}
-FSTRING_TEXT = {getattr(tokenize, n) for n in ("FSTRING_MIDDLE", "TSTRING_MIDDLE") if hasattr(tokenize, n)}
+STARTS = {getattr(tokenize, n) for n in ("FSTRING_START", "TSTRING_START") if hasattr(tokenize, n)}
+ENDS = {getattr(tokenize, n) for n in ("FSTRING_END", "TSTRING_END") if hasattr(tokenize, n)}
 
 
 def standard_names():
@@ -52,16 +53,25 @@ def code_lines(text, tree):
     """(lines that hold code, those of them that are only the inside of a string)."""
     source = text.split("\n")  # not splitlines(): a form feed does not end a line for Python
     filled = {i for i, line in enumerate(source, 1) if line.strip()}
-    code, inside = set(), set()
+    code, inside, busy = set(), set(), set()
+    opened = []  # f-strings are one token before Python 3.12 and many since; count them as one
     for tok in tokenize.generate_tokens(io.StringIO(text).readline):
-        if tok.type in SKIP:
+        if tok.type in STARTS:
+            opened.append(tok.start[0])
             continue
-        first, last = tok.start[0], tok.end[0]
+        if tok.type in ENDS:
+            first, last = opened.pop(), tok.end[0]
+        else:
+            first, last = tok.start[0], tok.end[0]
+        if opened or tok.type in SKIP:
+            continue
         code.update(range(first, last + 1))
-        if tok.type == tokenize.STRING or tok.type in FSTRING_TEXT:
+        if tok.type == tokenize.STRING or tok.type in ENDS:
             # The middle of a string; its first line is shared with code, its last may be.
             inside.update(range(first + 1, last))
-    code = (code & filled) - docs(tree)
+        else:
+            busy.update(range(first, last + 1))
+    code = (code & filled) - (docs(tree) - busy)
     return code, inside
 
 
@@ -236,15 +246,19 @@ def uses(tree):
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr in ENVIRONMENT and isinstance(node.value, ast.Name) and node.value.id in os_names:
             env.append(node.lineno)
-        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-            if getattr(node.func, "id", getattr(node.func, "attr", None)) in ("import_module", "__import__"):
-                found.append({"names": [node.args[0].value], "line": node.lineno})
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None)) in ("import_module", "__import__"):
+            for arg in node.args[:1] + [k.value for k in node.keywords if k.arg == "name"]:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    found.append({"names": [arg.value], "line": node.lineno})
     return sorted(found, key=lambda u: u["line"]), sorted(env)
 
 
 def read_text(text):
-    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    """`text` holds one character per byte, so that the file's own encoding line can be honored."""
     try:
+        raw = text.encode("latin-1")
+        text = raw.decode(tokenize.detect_encoding(io.BytesIO(raw).readline)[0])
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         tree = ast.parse(text)
         code, inside = code_lines(text, tree)
         found, env = uses(tree)

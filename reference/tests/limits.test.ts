@@ -378,6 +378,64 @@ describe.runIf(HERE)('the ways around it that the v1.9 reviews found', () => {
     s.git('commit', '-q', '--no-verify', '-m', 'x');
     expect(s.git('push', '-q').out).toContain('!!! limits.config.json changed in this push');
   });
+  it('a branch cut from develop may be pushed, although main does not have the list of develop yet', () => {
+    const r = repo({ ...CONFIG, boundaries: [] });
+    const bare = temp();
+    r.run('git', ['init', '-q', '--bare', bare]);
+    r.git('remote', 'add', 'origin', bare);
+    r.git('push', '-q', 'origin', 'main');
+    r.git('checkout', '-q', '-b', 'develop');
+    r.put('src/n.ts', "import 'redis';\n");
+    expect(r.commit().code).toBe(0);
+    expect(r.git('push', '-q', 'origin', 'develop').code).toBe(0);
+    r.settings({ ...CONFIG, boundaries: [{ name: 'cache', packages: ['redis'], only: ['src/db'] }] });
+    r.limits('--update');
+    expect(r.commit().code).toBe(0);
+    const both = r.git('push', '-q', 'origin', 'develop');
+    expect(both.code, both.out).toBe(0);
+    r.git('checkout', '-q', '-b', 'feat');
+    r.put('src/fine.ts', 'export const f = 1;\n');
+    expect(r.commit().code).toBe(0);
+    const p = r.git('push', '-q', 'origin', 'feat');
+    expect(p.code, p.out).toBe(0);
+  });
+  it('code and the rule that lists it, pushed together, are refused with the way out', () => {
+    const r = repo({ ...CONFIG, boundaries: [] });
+    const bare = temp();
+    r.run('git', ['init', '-q', '--bare', bare]);
+    r.git('remote', 'add', 'origin', bare);
+    r.git('push', '-q', 'origin', 'main');
+    r.put('src/n.ts', "import 'redis';\n");
+    r.commit();
+    r.settings({ ...CONFIG, boundaries: [{ name: 'cache', packages: ['redis'], only: ['src/db'] }] });
+    r.limits('--update');
+    expect(r.commit().code).toBe(0);
+    const p = r.git('push', '-q', 'origin', 'main');
+    expect(p.code).not.toBe(0);
+    expect(p.out).toContain('push that code first, then the settings');
+    expect(r.git('push', '-q', 'origin', 'main~1:main').code).toBe(0);
+    const again = r.git('push', '-q', 'origin', 'main');
+    expect(again.code, again.out).toBe(0);
+  });
+  it('a new entry in the list of a rule that only warns is still said, and logged', () => {
+    const r = repo({ ...CONFIG, levels: 'balanced' });
+    r.put('src/huge.ts', lines(60));
+    expect(r.limits('--update').code).toBe(0);
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+    expect(c.out).toMatch(/warning: new in \.limits-baseline\.json: file-too-long src\/huge\.ts: 60 lines/);
+    expect(r.limits('--log').out).toContain('still there: src/huge.ts');
+  });
+  it('a backslash in the settings does not cut the result short', () => {
+    const r = repo({ ...CONFIG, levels: 'advise', boundaries: [{ name: 'database', packages: ['pg'], only: ['src/db'], why: 'see C:\\code' }] });
+    r.put('src/n.ts', "import 'pg';\n");
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+    expect(c.out).toContain('C:\\code');
+  });
+  it('a forecast without history says that', () => {
+    expect(repo().limits('--replay').out).toContain('no changes to replay yet');
+  });
   it('a clean branch from the newest main may go to a fork whose main is behind', () => {
     const r = repo();
     for (const name of ['origin', 'fork']) {
@@ -569,7 +627,7 @@ describe.runIf(HERE)('levels', () => {
     r.put('src/y.ts', 'export const = ;\n');
     const e = r.commit();
     expect(e.code, e.out).toBe(0);
-    expect(e.out).toContain('warning: limits check could not run: cannot read src/y.ts');
+    expect(e.out).toContain('warning: cannot read src/y.ts');
   });
   it('one rule, or one boundary, can have its own level, and loosening one is announced', () => {
     const r = repo(at({ newFile: 'block' }));

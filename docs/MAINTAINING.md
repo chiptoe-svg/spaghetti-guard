@@ -32,9 +32,11 @@ v1.8 made the repo self-contained: `npm test` runs `dev/test.mjs`, which builds 
 
 `--no-verify` and `core.hooksPath` overrides; imports built at runtime; coupling without an import; loops between files inside one module (add the cycles profile); re-exports through an already-baselined edge; one-for-one reuse of an exemption; `import('x').T` not counted as type-only; lefthook and pre-commit-framework config changes give no machinery notice; pre-push checks branch tips, not every commit in between. A first push is not compared when the main branch is called something else (`trunk`) and `refs/remotes/<remote>/HEAD` is not set. In the Python measuring, `import redis` beside your own `redis.py` in a folder without `__init__.py` can be read as the wrong one of the two.
 
+The import gate's `pre-push` compares a new branch with a main branch only: a branch cut from `develop` is refused for entries that `develop` has and `main` does not have yet. `limits-gate.sh` compares with everything on the remote; do the same there if someone meets it.
+
 ## Backlog, in order
 
-First: v1.10, limits with a level per rule, in trial on branch `v1.10-levels`; its docs/ROADMAP.md has the direction and the reasons. Then:
+First: the trial of `limits.md` (#12, released in v1.10 as an option); `ROADMAP.md` has the direction, the reasons and what each result would change. Then:
 
 1. **Prefix modules for flat repos,** only on a real request: unmatched files must still fail, prefixes may not overlap, no catch-all.
 2. **Maybe:** a `no-circular` rule inside the shrink-only baseline, after testing that dependency-cruiser reports cycle entries stably from run to run.

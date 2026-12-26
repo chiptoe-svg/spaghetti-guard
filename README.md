@@ -107,6 +107,7 @@ Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruis
 - `SKILL.md`: the measuring step, what to pick, and what to do when a commit is blocked.
 - `splitting.md`: how to break up a file that has grown too long.
 - `layers.md`: the full guard: what it stops and doesn't, and how to set it up.
+- `limits.md`: an optional, lighter guard, in trial: file and function size, and packages that only one folder may import, for TypeScript, JavaScript and Python. Each rule blocks or only warns, as you choose.
 - `cleanup.md`: how to remove the existing exceptions safely, cheapest first.
 - `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push), a layer graph generator (`pnpm lint:deps --graph`), the table-free measure script for Step 0 (`measure.mjs`, with `measure_python.py` for Python) and its tests.
 

@@ -1,17 +1,19 @@
 # Changelog
 
-## v1.10 (unreleased, in trial)
+## v1.10 (2026-12-25)
 
-Limits with a level for each rule, for TypeScript, JavaScript and Python (issues #4 to #10). See `limits.md`; the reasons are in `docs/ROADMAP.md`.
+An optional guard, in trial (#12): limits with a level for each rule, for TypeScript, JavaScript and Python (issues #4 to #10). See `limits.md`; the reasons are in `docs/ROADMAP.md`.
 
 - `reference/limits.mjs`, `hooks/limits-gate.sh`, `limits.config.json`: package boundaries, and size limits for files and functions, each set to block or warn. Presets: `advise`, `balanced` (default: boundaries block, size warns), `strict`.
 - `--replay` forecasts from the repo's own history. It judges no rule on fewer than 50 changes, and does not take "never fired" as a reason to block.
 - `--log` says what was warned about and refused in this clone, and how much of it was fixed since.
 - `--guide` writes a "Where things go" section for CLAUDE.md, AGENTS.md or GEMINI.md.
 - `languages` in the settings: `js`, `python` or both; left out, `js` only. Python files are read by `measure_python.py`, and a repo with only Python needs no ESLint. Checked against Ruff's banned imports on docling, Flask and Requests: every difference explained.
-- `limits-gate.sh` compares a new branch with the nearest main branch, as `pre-push` does since v1.9.1.
+- `limits-gate.sh` compares a pushed branch with what the remote already has, so a branch cut from `develop`, or pushed to a fork that lags behind, is not refused for old entries.
+- Set up from the trial branch? Copy `limits.mjs`, `measure_python.py` and `hooks/limits-gate.sh` again.
+- `measure_python.py`: a file's own encoding line is honored, a long f-string counts the same on every Python version (it did not in v1.9.1 when values stood on lines of their own), and code beside a loose string counts.
 - Existing ratchet tools (ESLint suppressions, eslint-seatbelt, Betterer) were tried and not used: `docs/MAINTAINING.md`.
-- Not yet done: the trial, and the independent review a release needs.
+- An independent review found five faults, four of them wrong refusals; all fixed, each with a test. What stays is in `limits.md`, "What it does not stop". Not known yet: whether agents act on the warnings.
 
 ## v1.9.1 (2026-12-25)
 

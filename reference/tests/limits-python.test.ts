@@ -176,6 +176,79 @@ describe.runIf(HERE)('Python limits', () => {
     expect(r.limits().out).toContain('limits ok');
   });
 
+  it.each([
+    ['an encoding line', '# -*- coding: shift_jis -*-\nx = "\x95\x5c"\nimport psycopg\n', 'boundary database app/x.py:3'],
+    ['a latin-1 name', '# coding: latin-1\ncaf\xe9 = 1\nimport psycopg\n', 'boundary database app/x.py:3'],
+  ])('reads a file with %s the way Python does', (_n, bytes, says) => {
+    const r = repo();
+    writeFileSync(path.join(r.dir, 'app/x.py'), Buffer.from(bytes, 'latin1'));
+    expect(r.commit().out).toContain(says);
+  });
+
+  it('asks the next Python about a file that the first one cannot read', () => {
+    const r = repo();
+    const real = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+    // a stand-in for an old Python: it finds a syntax error in every file that holds MATCH
+    r.put('old.py', `import json, sys, subprocess
+q = json.load(sys.stdin)
+a = json.loads(subprocess.run(["${real}", *sys.argv[1:]], input=json.dumps(q), capture_output=True, text=True).stdout)
+a["texts"] = [{"error": "invalid syntax", "line": 1} if "MATCH" in t else x for t, x in zip(q["texts"], a["texts"])]
+print(json.dumps(a))
+`);
+    r.put('.venv/bin/python', `#!/bin/sh\nexec ${real} "${r.dir}/old.py" "$@"\n`);
+    spawnSync('chmod', ['+x', path.join(r.dir, '.venv/bin/python')]);
+    r.put('app/x.py', '# MATCH\nimport psycopg\n');
+    expect(r.limits().out).toContain('boundary database app/x.py:2');
+  });
+
+  it('a worktree uses the .venv of the main checkout', () => {
+    const r = repo();
+    const real = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+    r.put('.venv/bin/python', `#!/bin/sh\necho used > "${r.dir}/venv-used"\nexec ${real} "$@"\n`);
+    spawnSync('chmod', ['+x', path.join(r.dir, '.venv/bin/python')]);
+    const tree = path.join(temp(), 'tree');
+    r.git('worktree', 'add', '-q', tree);
+    expect(r.run('sh', ['-c', `cd "${tree}" && node scripts/arch/limits.mjs`]).out).toContain('limits ok');
+    expect(existsSync(path.join(r.dir, 'venv-used'))).toBe(true);
+  });
+
+  it('a file that cannot be read stops only the commits that touch it', () => {
+    const r = repo();
+    r.put('app/x.py', 'def f(:\n');
+    r.git('add', '-A');
+    r.git('commit', '-q', '--no-verify', '-m', 'broken');
+    r.put('app/fine.py', 'a = 1\n');
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+    expect(c.out).toContain('warning: cannot read app/x.py:1');
+    r.put('app/x.py', 'def g(:\n');
+    expect(r.commit().code).not.toBe(0);
+  });
+
+  it('new settings are not refused because an older version of a file could not be read', () => {
+    const { languages: _l, ...js } = CONFIG;
+    const r = repo({ ...js, languages: ['python'], ignore: ['app/p2.py'] }, { 'app/p2.py': 'print "x"\n' });
+    r.put('app/p2.py', 'print("x")\n');
+    r.settings({ ...js, languages: ['python'] });
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+  });
+
+  it('counts a function with a long f-string the same on every Python, and code beside a loose string as code', () => {
+    const r = repo();
+    r.put('app/x.py', `def f(a):\n    return f\"\"\"\n${'    {a}\n'.repeat(12)}    \"\"\"\n`);
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+    r.put('app/y.py', `def f():\n${'    pass; ""\n'.repeat(12)}`);
+    expect(r.commit().out).toContain("Function 'f', 13 lines");
+  });
+
+  it('sees import_module(name=...)', () => {
+    const r = repo();
+    r.put('app/x.py', 'from importlib import import_module\np = import_module(name="psycopg")\n');
+    expect(r.commit().out).toContain('boundary database app/x.py:2');
+  });
+
   it('replays Python history', () => {
     const r = repo();
     r.put('app/x.py', 'import psycopg\n');

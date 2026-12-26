@@ -17,7 +17,7 @@
 | Does splitting first solve most of it? | the forecast before and after the split | If growth stops being a problem, the guard is an optional extra |
 | Is anything blocked wrongly? | notes on each block | Any wrong block on a boundary is a reason to rethink its default |
 
-An outside review of the direction (2026-12-25) argued for holding the guard back until these are answered. That is what the trial does.
+An outside review of the direction (2026-12-25) argued for holding the guard back until these are answered. That is what the trial does. The owner decided to release it as an option in the meantime (v1.10), marked as in trial.
 
 ## The seven suggestions of issue #4
 
@@ -25,9 +25,9 @@ An outside review of the direction (2026-12-25) argued for holding the guard bac
 
 | # | Item | State |
 |---|---|---|
-| 1 | Size limits | v1.10 (in trial), warn by default |
-| 2 | Package boundaries | v1.10 (in trial), block by default |
-| 6 | "Where things go" section for agents | v1.10 (in trial) |
+| 1 | Size limits | v1.10 (optional, in trial), warn by default |
+| 2 | Package boundaries | v1.10 (optional, in trial), block by default |
+| 6 | "Where things go" section for agents | v1.10 (optional, in trial) |
 | 7 | Trend report | after the trial |
 | 3 | Copy detection | later, as a report |
 | 4 | Dead code | later, as a report |

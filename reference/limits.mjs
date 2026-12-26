@@ -151,7 +151,10 @@ const settingsKey = (c) =>
 
 // ---- where files are read from ----
 
-/** Text of many blobs in one git call: Map sha -> text. */
+/** A file as text. Python files keep one character per byte: measure_python.py decodes them by their own encoding line. */
+const textOf = (file, buffer) => buffer.toString(PY.test(file) ? 'latin1' : 'utf8');
+
+/** Many blobs in one git call: Map sha -> Buffer. */
 function readBlobs(shas) {
   const want = [...new Set(shas)];
   const out = new Map();
@@ -163,7 +166,7 @@ function readBlobs(shas) {
     const eol = r.stdout.indexOf(10, at);
     const [, type, size] = r.stdout.toString('utf8', at, eol).split(' ');
     if (type !== 'blob') throw new Fail(`git cannot read ${sha}`);
-    out.set(sha, r.stdout.toString('utf8', eol + 1, eol + 1 + Number(size)));
+    out.set(sha, r.stdout.subarray(eol + 1, eol + 1 + Number(size)));
     at = eol + 2 + Number(size);
   }
   return out;
@@ -186,7 +189,7 @@ function treeSource(rev) {
     names: () => [...blobs.keys()],
     read(files) {
       const text = readBlobs(files.map((f) => blobs.get(f)));
-      return new Map(files.map((f) => [f, text.get(blobs.get(f))]));
+      return new Map(files.map((f) => [f, textOf(f, text.get(blobs.get(f)))]));
     },
   };
 }
@@ -211,7 +214,7 @@ function diskSource() {
   };
   const names = [...new Set(r.stdout.split('\0'))].filter((f) => f && onDisk(f));
   const set = new Set(names);
-  return { has: (f) => set.has(f), names: () => names, read: (files) => new Map(files.map((f) => [f, readFileSync(path.join(ROOT, f), 'utf8')])) };
+  return { has: (f) => set.has(f), names: () => names, read: (files) => new Map(files.map((f) => [f, textOf(f, readFileSync(path.join(ROOT, f)))])) };
 }
 
 /** Tracked files a sparse checkout keeps off the disk. */
@@ -308,7 +311,7 @@ async function loadEslint(needsTs) {
   try {
     eslint = await load('eslint');
   } catch {
-    throw new Fail('eslint is not installed here; install the dependencies (npm install / pnpm install)');
+    throw new Fail(`eslint is not installed here; install the dependencies (npm install / pnpm install), or take "js" out of "languages" in ${CONFIG} if this repo has only Python`);
   }
   const ESLint = eslint.ESLint ?? eslint.default?.ESLint;
   if (!(Number.parseInt(ESLint?.version, 10) >= 9)) throw new Fail(`needs ESLint 9 or later, found ${ESLint?.version ?? 'an unknown version'}`);
@@ -358,10 +361,13 @@ function readPython(texts) {
   if (want.length === 0) return;
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'measure_python.py');
   if (!existsSync(script)) throw new Fail('measure_python.py is missing next to limits.mjs; copy both to scripts/arch/ and commit them');
-  const own = ['.venv/bin/python', 'venv/bin/python', '.venv/Scripts/python.exe', 'venv/Scripts/python.exe'].map((p) => path.join(ROOT, p)).filter((p) => existsSync(p));
+  // A worktree has no .venv of its own; the main checkout may.
+  const homes = [ROOT, path.dirname(path.resolve(ROOT, git(['rev-parse', '--git-common-dir']).stdout.trim()))];
+  const own = [...new Set(homes)].flatMap((h) => ['.venv/bin/python', 'venv/bin/python', '.venv/Scripts/python.exe', 'venv/Scripts/python.exe'].map((p) => path.join(h, p))).filter((p) => existsSync(p));
   let failed = 'python3 was not found';
+  let left = want;
   for (const cmd of [...own, 'python3', 'python']) {
-    const r = spawnSync(cmd, ['-I', '-S', script], { cwd: ROOT, encoding: 'utf8', input: JSON.stringify({ texts: want }), maxBuffer: 1 << 30 });
+    const r = spawnSync(cmd, ['-I', '-S', script], { cwd: ROOT, encoding: 'utf8', input: JSON.stringify({ texts: left }), maxBuffer: 1 << 30 });
     if (r.error?.code === 'ENOENT') continue;
     let said;
     try {
@@ -370,18 +376,21 @@ function readPython(texts) {
       said = null;
     }
     if (said) {
-      want.forEach((t, i) => pythonRead.set(t, { ...said.texts[i], version: said.version }));
-      return;
+      // A file one Python cannot read may be fine for the next, which may be newer.
+      left = left.filter((t, i) => {
+        if (!said.texts[i].error || !pythonRead.has(t)) pythonRead.set(t, { ...said.texts[i], version: said.version });
+        return said.texts[i].error;
+      });
+      if (left.length === 0) return;
+      continue;
     }
     failed = `${cmd} failed: ${r.error?.message ?? (r.stderr.trim().split('\n').pop() || `exit ${r.status}`)}`;
   }
-  throw new Fail(`cannot check the Python files: ${failed}. It needs Python 3.8 or later`);
+  if (!want.every((t) => pythonRead.has(t))) throw new Fail(`cannot check the Python files: ${failed}. It needs Python 3.8 or later`);
 }
 
 /** One Python file, in the shape `measure` works with: { fileLines, functions, uses: [{ name, line }] }. */
-function measurePythonFile(file, text, c) {
-  const p = pythonRead.get(text);
-  if (p.error) throw new Fail(`cannot read ${file}:${p.line ?? '?'}: ${p.error} (Python ${p.version})`);
+function measurePythonFile(file, p, c) {
   const uses = c.boundaries.flatMap((b) => {
     const named = (n) => (b.packages ?? []).some((x) => n === x || n.startsWith(`${x}.`));
     const at = [...p.imports.filter((i) => i.names.some(named)).map((i) => i.line), ...(b.env ? p.env : [])];
@@ -394,14 +403,22 @@ function measurePythonFile(file, text, c) {
   };
 }
 
-/** Everything over a limit or across a boundary in `texts` (file -> text): { file: { fileLines, functions, boundaries } }. */
+/**
+ * Everything over a limit or across a boundary in `texts` (file -> text): { file: { fileLines,
+ * functions, boundaries } }. `unreadable` says why, for each file that does not parse.
+ */
 async function measure(all, c) {
   const python = [...all].filter(([f]) => PY.test(f));
   const texts = new Map([...all].filter(([f]) => !PY.test(f)));
-  const { found, where } = texts.size > 0 ? await measureJs(texts, c) : { found: {}, where: {} };
+  const { found, where, unreadable } = texts.size > 0 ? await measureJs(texts, c) : { found: {}, where: {}, unreadable: new Map() };
   readPython(python.map(([, text]) => text));
   for (const [file, text] of python) {
-    const { fileLines, functions, uses } = measurePythonFile(file, text, c);
+    const p = pythonRead.get(text);
+    if (p.error) {
+      unreadable.set(file, `cannot read ${file}:${p.line ?? '?'}: ${p.error} (Python ${p.version})`);
+      continue;
+    }
+    const { fileLines, functions, uses } = measurePythonFile(file, p, c);
     const e = { fileLines, functions, boundaries: {} };
     for (const { name, line } of uses) {
       if (c.boundaries.find((b) => b.name === name).only.some((p) => within(file, p))) continue;
@@ -411,10 +428,11 @@ async function measure(all, c) {
     const entry = clean(e);
     if (entry) found[file] = entry;
   }
-  return { found, where };
+  return { found, where, unreadable };
 }
 
 async function measureJs(texts, c) {
+  const unreadable = new Map();
   const eslint = await linter(c, [...texts.keys()].some((f) => /\.(?:[cm]?ts|tsx)$/.test(f)));
   const found = {};
   const where = {};
@@ -422,9 +440,13 @@ async function measureJs(texts, c) {
     const [r] = await eslint.lintText(text, { filePath: path.join(ROOT, file) });
     if (!r) throw new Fail(`ESLint skipped ${file}`);
     const e = { functions: [], boundaries: {} };
+    const broken = r.messages.find((m) => m.fatal || !m.ruleId);
+    if (broken) {
+      unreadable.set(file, `cannot read ${file}:${broken.line ?? '?'}: ${broken.message}`);
+      continue;
+    }
     const source = r.messages.some((m) => m.message === TEXT) ? text.split(/\r\n|[\r\n\u2028\u2029]/) : [];
     for (const m of r.messages) {
-      if (m.fatal || !m.ruleId) throw new Fail(`cannot read ${file}:${m.line ?? '?'}: ${m.message}`);
       if (m.message === SPAN || m.message === TEXT) continue;
       const size = m.message.match(/^(.*?) has too many lines \((\d+)\)/);
       if (m.ruleId === 'max-lines' && size) e.fileLines = Number(size[2]);
@@ -444,7 +466,7 @@ async function measureJs(texts, c) {
     const entry = clean(e);
     if (entry) found[file] = entry;
   }
-  return { found, where };
+  return { found, where, unreadable };
 }
 
 /** Files in a language the settings leave out, in words; empty when there are none. */
@@ -457,10 +479,12 @@ function unnamed(src, c) {
 }
 
 /** Measure every checked file of a source. */
-async function measureSource(src, c) {
+async function measureSource(src, c, tolerant = false) {
   const files = src.names().filter((f) => inScope(f, c)).sort();
   if (files.length === 0) throw new Fail(`no code file found in ${c.folders.join(', ')} (${CONFIG} "folders")${unnamed(src, c)}`);
-  return { ...(await measure(src.read(files), c)), files };
+  const m = await measure(src.read(files), c);
+  if (!tolerant && m.unreadable.size > 0) throw new Fail([...m.unreadable.values()].join('\n'));
+  return { ...m, files };
 }
 
 /** An entry without its empty parts, functions largest first; null when nothing is left. */
@@ -715,7 +739,7 @@ async function listGrowth(rev, to, list, c, notes) {
     const seen = new Set(out.map(id));
     out.push(...worse(had, list, c).filter((v) => !seen.has(id(v))));
   }
-  return out.filter((v) => blocks(v, c)); // the list of a rule that only warns is a record, not a promise
+  return out;
 }
 
 /** The commits a commit in the making descends from: HEAD, and what is being merged. */
@@ -768,7 +792,7 @@ async function check({ staged, commit, base }) {
   const own = src.read([CONFIG, LIST]);
   const c = parseConfig(own.get(CONFIG));
   const list = parseList(own.get(LIST), LIST);
-  const { found, where } = await measureSource(src, c);
+  const { found, where, unreadable } = await measureSource(src, c, true);
   const moved = new Map(commit ? [] : renamesTo('HEAD', staged ? 'index' : 'worktree'));
   const away = tree ? new Set() : sparseFiles();
   for (const [f, e] of Object.entries(list)) {
@@ -784,6 +808,8 @@ async function check({ staged, commit, base }) {
   const bases = commit ? basesOf(commit, base) : parentsInTheMaking();
   // A rule that only warns speaks about files this change touches; run by hand, about all of them.
   const touched = tree && bases.length > 0 ? new Set(bases.flatMap((b) => git(['diff', '--name-only', '--no-renames', '-z', b, tree]).stdout.split('\0'))) : null;
+  // Broken before this change and not touched by it: no reason to stop the change.
+  for (const [f, why] of unreadable) (adviceOnly || (touched && !touched.has(f)) ? warn : fail)(why);
   for (const v of worse(renamed(list, moved), found, c)) {
     if (isAllowed(v, c.growthAllowance)) spent++;
     else if (!blocks(v, c)) {
@@ -801,7 +827,6 @@ async function check({ staged, commit, base }) {
       fail(explain(v, c, where));
     }
   }
-  if (tree) writeLog(said, commit ? 'push' : 'commit', c.growthAllowance);
   // A merge may keep what any of its parents had, so an entry is new only if it is to all of them.
   const notes = new Set();
   let grown = null;
@@ -812,7 +837,17 @@ async function check({ staged, commit, base }) {
     const ids = new Set(g.map(id));
     grown = grown === null ? g : grown.filter((v) => ids.has(id(v)));
   }
-  for (const v of grown ?? []) fail(`list grown: ${LIST} allows something the code did not have before: ${explain(v, c)}`);
+  for (const v of grown ?? []) {
+    if (blocks(v, c)) fail(`list grown: ${LIST} allows something the code did not have before: ${explain(v, c)}`);
+    else {
+      said.push({ v, refused: false });
+      warn(`new in ${LIST}: ${explain(v, c)}`);
+    }
+  }
+  if (commit && (grown ?? []).some((v) => blocks(v, c)) && bases.some((b) => (showAt(b, CONFIG) ?? '') !== own.get(CONFIG))) {
+    console.error('New settings can list only code that is already on the remote. If the code is older than the rule, push that code first, then the settings.');
+  }
+  if (tree) writeLog(said, commit ? 'push' : 'commit', c.growthAllowance);
   for (const n of notes) console.error(`!!! ${n}: the owner must approve this`);
   for (const g of src.names().filter(isGuide)) {
     const text = src.read([g]).get(g);
@@ -898,8 +933,9 @@ async function update(init) {
     if (committed === null) bad = worse(cur, next, c).filter((v) => blocks(v, c));
     else {
       for (const rev of parentsInTheMaking()) {
-        const g = await listGrowth(rev, 'worktree', next, c, new Set());
-        if (g === null) continue;
+        const all = await listGrowth(rev, 'worktree', next, c, new Set());
+        if (all === null) continue;
+        const g = all.filter((v) => blocks(v, c)); // the list of a rule that only warns is a record
         const ids = new Set(g.map((v) => `${v.kind}\0${v.file}\0${v.name ?? ''}`));
         bad = bad === undefined ? g : bad.filter((v) => ids.has(`${v.kind}\0${v.file}\0${v.name ?? ''}`));
       }
@@ -952,22 +988,18 @@ async function replay(n) {
     }
     if (files.length > 0) changes.push({ sha, files });
   }
-  if (changes.length === 0) throw new Fail('no commit touches the checked code');
+  if (changes.length === 0) throw new Fail('no changes to replay yet: no commit after the first one touches the checked code');
   changes.reverse();
   // Python starts slowly, so all versions go to it at once.
   const versions = changes.flatMap((x) => x.files.flatMap((f) => [[f.from, f.before], [f.to, f.after]])).filter(([f, sha]) => PY.test(f) && inScope(f, c) && !/^0+$/.test(sha));
-  readPython([...readBlobs(versions.map(([, sha]) => sha)).values()]);
+  readPython([...readBlobs(versions.map(([, sha]) => sha)).values()].map((b) => textOf('x.py', b)));
   const cache = new Map(); // blob and path -> entry
   const entryOf = async (file, sha) => {
     if (/^0+$/.test(sha) || !inScope(file, c)) return undefined;
     const key = `${sha} ${file}`;
     if (!cache.has(key)) {
-      try {
-        cache.set(key, (await measure(new Map([[file, readBlobs([sha]).get(sha)]]), c)).found[file]);
-      } catch (e) {
-        if (!/^cannot read/.test(e.message)) throw e;
-        cache.set(key, undefined); // an old commit that did not parse
-      }
+      // undefined also for an old commit that did not parse
+      cache.set(key, (await measure(new Map([[file, textOf(file, readBlobs([sha]).get(sha))]]), c)).found[file]);
     }
     return cache.get(key);
   };

@@ -9,7 +9,7 @@
 script=scripts/arch/limits.mjs
 stop() {
   printf '\n\033[31m%s\033[0m\n' "$1" >&2
-  [ -z "$2" ] || echo "$2" >&2
+  [ -z "$2" ] || printf '%s\n' "$2" >&2 # not echo: some shells read a backslash in it
   exit 1
 }
 command -v node >/dev/null 2>&1 || stop 'Limits check could not run: node not found on PATH'
@@ -24,8 +24,8 @@ run() { # <what> <args...>: run the copied checker; exit 0 alone is not enough
   rc=0
   out=$(node "$dir/limits.mjs" "$@" 2>&1 </dev/null) || rc=$?
   [ "$rc" -eq 0 ] || stop "Limits check failed: $what blocked" "$out"
-  echo "$out" | grep -q '^limits ok' || stop 'Limits check did not report a result' "$out"
-  echo "$out" | grep -E '^(!!!|warning:)' >&2 || true
+  printf '%s\n' "$out" | grep -q '^limits ok' || stop 'Limits check did not report a result' "$out"
+  printf '%s\n' "$out" | grep -E '^(!!!|warning:)' >&2 || true
 }
 
 notice() { # file names on stdin: say so when the check itself or its settings are among them
@@ -57,6 +57,10 @@ case "$1" in
       set --
       case "$remote_sha" in *[!0]*) git merge-base "$remote_sha" "$commit" >/dev/null 2>&1 </dev/null && set -- --base "$remote_sha" ;; esac
       [ -z "$default" ] || set -- "$@" --base "$default"
+      # And where it left anything else the remote has: a branch cut from develop owes main nothing.
+      for sha in $(git rev-list --boundary "$commit" --not --remotes="$remote" 2>/dev/null </dev/null | sed -n 's/^-//p' | head -n 20); do
+        set -- "$@" --base "$sha"
+      done
       if ! git show "$commit:$script" >"$dir/limits.mjs" 2>/dev/null </dev/null; then
         # Fine only if the check never existed on this branch's side.
         [ -z "$(git log -1 --format=%H "$commit" -- "$script" </dev/null)" ] || stop "Limits check could not run: $local_ref deleted $script"

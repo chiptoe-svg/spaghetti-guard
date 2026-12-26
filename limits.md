@@ -1,6 +1,6 @@
 # Limits: file size, function size, package boundaries
 
-**In trial for v1.10.** Split the worst file first ([splitting.md](splitting.md)); a size check is hard to live with before that.
+**Optional, and in trial (#12).** The checks are tested; whether agents act on the warnings, and so whether `balanced` is the right default, is not known yet. Split the worst file first ([splitting.md](splitting.md)); a size check is hard to live with before that.
 
 For TypeScript, JavaScript and Python. Needs no layer table, works on a flat repo, and stacks with any pick above, **none** included. It fits when `measure.mjs` reports long files that change often, or a database package used in several places.
 
@@ -25,13 +25,13 @@ Boundaries are clear-cut and fired seldom in the trials, so they block. Size is 
 ## Set it up
 
 1. **Agree on the settings with the owner.** Copy `reference/limits.config.json` to the repo root and edit it:
-   - `languages`: `js` (TypeScript too), `python` or both. Left out, it means `js` only.
+   - `languages`: `js` (TypeScript too), `python` or both. Name only what the repo has: one stray `.js` file in a Python repo would ask for ESLint. Left out, it means `js` only.
    - `folders`: where the code is (`.` for the whole repo). `ignore`: generated or vendored code, by path.
    - `boundaries`: delete the examples and keep what is true here. **Start with one**, usually the database. Each needs `name`, `only` (folders or files) and at least one of `packages`, `globals`, `env: true`. `why` ends up in the message. For Python, `packages` takes the name in the `import` line (`psycopg2`, `google.cloud.storage`), not the one pip uses, and `globals` does nothing: name `requests` or `httpx` instead. `env: true` was too noisy in the first trial app.
    - `maxFileLines`, `maxFunctionLines`: 500 and 100 are judgment, not measured optima. Leave one out to switch it off. `noFunctionLimit`: files where long functions are normal, such as route lists.
    - `growthAllowance`: how far a listed file or function may stand above its listed number before it counts as growth. The number never rises, so this is spent once.
    - `places`: one line per folder on what belongs there.
-2. **Copy** `reference/limits.mjs` and `reference/measure_python.py` to `scripts/arch/` and `reference/hooks/limits-gate.sh` to the hook folder (`chmod +x`). Add `eslint` (9 or later) and `typescript-eslint` as devDependencies if the repo lacks them; with pnpm, add `typescript-eslint` even when a shared config such as `eslint-config-next` brings it in, because pnpm does not make it reachable. A repo with only Python needs neither: it needs `node` and Python 3.8 or later. The repo's `.venv` or `venv` is used when there is one, since an older `python3` cannot read newer syntax. Add `scripts/arch/` to the repo's own ESLint (or Ruff) ignores: it is a copy, not the repo's code.
+2. **Copy** `reference/limits.mjs` and `reference/measure_python.py` to `scripts/arch/` and `reference/hooks/limits-gate.sh` to the hook folder (`chmod +x`). Add `eslint` (9 or later) and `typescript-eslint` as devDependencies if the repo lacks them; with pnpm, add `typescript-eslint` even when a shared config such as `eslint-config-next` brings it in, because pnpm does not make it reachable. A repo with only Python needs neither: it needs `node` and Python 3.8 or later. The repo's `.venv` or `venv` is tried first, then `python3`; a file one of them cannot read goes to the next. Add `scripts/arch/` to the repo's own ESLint (or Ruff) ignores: it is a copy, not the repo's code.
 3. **Forecast, then choose:** `node scripts/arch/limits.mjs --replay` runs the last 100 changes on the main line through the rules and prints how often each would have fired and what each preset would have refused. It needs only the settings, and takes a minute or so. Show the owner. A rule that fires often should warn. A rule that never fired is harmless to block, but nothing in this repo shows it is needed. With fewer than 50 changes it does not judge.
 4. **Create the list:** `node scripts/arch/limits.mjs --update --init`. If nearly everything is listed, the settings are wrong: change them and run it again (allowed until the list is committed).
 5. **Write the section:** `node scripts/arch/limits.mjs --guide` (or `--guide AGENTS.md`).
@@ -46,6 +46,7 @@ Boundaries are clear-cut and fired seldom in the trials, so they block. Size is 
      $refs
      REFS
      ```
+   - Before setting `core.hooksPath` in a repo that did not use it, look in `.git/hooks`: hooks there (pre-commit framework, Git LFS) stop running, without a word. Call them from the new hook files.
    - If a hook does not exist, create it with `#!/bin/sh` and that line, and `chmod +x` it. `core.hooksPath` must point at the folder in every clone ([layers.md](layers.md), Setup, step 5). With `ignore-scripts=true` in `.npmrc`, npm skips the `prepare` script that sets it: run `git config core.hooksPath <folder>` by hand in each clone. `limits.mjs`, run by hand, says so when a clone does not call the hook.
 7. **Commit** the settings, list, script, hooks and section together.
 8. **Prove it:** add a forbidden import, commit, and see it refused. Undo it.
@@ -54,10 +55,12 @@ Boundaries are clear-cut and fired seldom in the trials, so they block. Size is 
 ## Working with it
 
 - After making something smaller, run `node scripts/arch/limits.mjs --update` and stage the list, which locks the gain in.
-- Changing settings: edit, run `--update`, commit both. For a rule that blocks, only code that was already committed can enter the list, so new code and the settings that would excuse it cannot arrive together.
+- Changing settings: edit, run `--update`, commit both. For a rule that blocks, only code that was already committed can enter the list, so new code and the settings that would excuse it cannot arrive together. For a push, "committed" means already on the remote: push the older code first, then the settings.
+- Undoing a change that made something smaller counts as growth once the smaller number is on the remote. For a rule that blocks, that is the owner's call: `--no-verify` once, or that rule on `warn`.
+- A new entry in the list of a rule that only warns is let through, with a warning.
 - `node scripts/arch/limits.mjs --log` says what the hooks warned about and refused in this clone, and how much of it was fixed since. The log is in the `.git` folder and is never committed.
 - A warning is printed when a commit or push touches the file. Run by hand, the check shows all of them.
-- It took 1 to 2 seconds a commit in the trial apps (90 and 133 files) and about 5 on 385 files.
+- It took 1 to 2 seconds a commit in the trial apps (90 and 133 files) and about 5 on 385 files. 361 Python files took 5 seconds, 5,000 took 32, at each commit and again at push: too slow for a repo that size.
 
 ## What it does not stop
 
@@ -66,9 +69,9 @@ Boundaries are clear-cut and fired seldom in the trials, so they block. Size is 
 - a commit that changes `limits.mjs` or the settings: it is judged by the changed version, with a notice at commit and at push;
 - access through a wrapper: if `src/db` exports a raw connection, anyone may use it;
 - network calls inside a package that is not named; aliases (`const p = process`, `import * as p from 'node:process'`); a `createRequire` result under an unusual name; package.json `imports` and npm aliases; paths built at run time;
-- in Python: `from os import *`, `os.environ` through a second name (`e = os.environ` counts once, uses of `e` do not), packages reached through relative imports, and imports under `if TYPE_CHECKING:`, which are let through on purpose;
-- tests (in Python `test_*.py`, `*_test.py`, `conftest.py` and `tests/` folders), `_pb2.py`, `.pyi`, notebooks, `.d.ts`, `.min.js`, `.vue` and `.svelte` files. Renaming a listed file to a test name takes it out, with a notice;
-- code written as text inside a template: only the file limit sees it;
+- in Python: `from google import cloud` and then `cloud.storage`, `from os import *`, `os.environ` through a second name (`e = os.environ` counts once, uses of `e` do not), packages reached through relative imports, and imports under `if TYPE_CHECKING:`, which are let through on purpose;
+- tests (in Python `test_*.py`, `*_test.py`, `conftest.py` and `tests/` folders), `_pb2.py`, `.pyi`, `.pyw`, scripts without an ending, notebooks, `.d.ts`, `.min.js`, `.vue` and `.svelte` files. Renaming a listed file to a test name takes it out, with a notice;
+- code written as text inside a template or a long f-string, and long lambdas in Python: only the file limit sees them;
 - a function that shrank making room for a renamed or unnamed one in the same file, until `--update`;
 - code split badly, or lines joined, to get under a limit. Read the change.
 
