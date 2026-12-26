@@ -19,6 +19,8 @@ An optional guard, in trial (#12): limits with a level for each rule, for TypeSc
 
 The measuring step reads Python (#5), and one hole in the push hook is closed.
 
+Not tagged on its own; it was released together with v1.10.
+
 - `measure.mjs` measures the Python files in the folders it is given, through the new `measure_python.py`: longest files and functions, how often each changes, import circles, loops between neighbours in a package (what import-linter's `acyclic_siblings` checks), and database spread. Files are parsed, never run; it needs `python3` 3.8 or later and nothing installed. A repo with both languages gets a part for each. New pick: `import-linter`.
 - Checked on docling, Flask and Requests (404 files): line counts equal to a separate recount on every file; no import link missed that import-linter's own engine finds; on docling, loops in the same six packages as import-linter; same sizes, links and loops on Python 3.8, 3.9, 3.11, 3.12 and 3.14.
 - `splitting.md` has a Python section, and `SKILL.md` a contract that keeps a database package in one place.
