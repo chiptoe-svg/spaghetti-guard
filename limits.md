@@ -55,8 +55,9 @@ Boundaries are clear-cut and fired seldom in the trials, so they block. Size is 
 ## Working with it
 
 - After making something smaller, run `node scripts/arch/limits.mjs --update` and stage the list, which locks the gain in.
-- Changing settings: edit, run `--update`, commit both. For a rule that blocks, only code that was already committed can enter the list, so new code and the settings that would excuse it cannot arrive together. For a push, "committed" means already on the remote: push the older code first, then the settings.
+- Changing settings: edit, run `--update`, commit both. For a rule that blocks, only code that was already committed can enter the list, so new code and the settings that would excuse it cannot arrive together. For a push, "committed" means already on a remote: push the older code first, then the settings.
 - Undoing a change that made something smaller counts as growth once the smaller number is on the remote. For a rule that blocks, that is the owner's call: `--no-verify` once, or that rule on `warn`.
+- A Python file that this machine's Python cannot read stops only the changes that touch it, or that change a boundary it is listed under. Otherwise it is a warning.
 - A new entry in the list of a rule that only warns is let through, with a warning.
 - `node scripts/arch/limits.mjs --log` says what the hooks warned about and refused in this clone, and how much of it was fixed since. The log is in the `.git` folder and is never committed.
 - A warning is printed when a commit or push touches the file. Run by hand, the check shows all of them.

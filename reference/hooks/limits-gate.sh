@@ -59,8 +59,9 @@ case "$1" in
       set --
       case "$remote_sha" in *[!0]*) git merge-base "$remote_sha" "$commit" >/dev/null 2>&1 </dev/null && set -- --base "$remote_sha" ;; esac
       [ -z "$default" ] || set -- "$@" --base "$default"
-      # And where it left anything else the remote has: a branch cut from develop owes main nothing.
-      for sha in $(git rev-list --boundary "$commit" --not --remotes="$remote" 2>/dev/null </dev/null | sed -n 's/^-//p' | head -n 20); do
+      # And where it left anything else that is on a remote: a branch cut from develop, or from the
+      # project a fork came from, owes this main nothing.
+      for sha in $(git rev-list --boundary "$commit" --not --remotes 2>/dev/null </dev/null | sed -n 's/^-//p' | head -n 20); do
         set -- "$@" --base "$sha"
       done
       if ! git show "$commit:$script" >"$dir/limits.mjs" 2>/dev/null </dev/null; then

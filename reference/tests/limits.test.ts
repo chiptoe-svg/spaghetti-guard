@@ -420,6 +420,28 @@ describe.runIf(HERE)('the ways around it that the v1.9 reviews found', () => {
     const p = r.git('push', '-q', how === 'by URL' ? bare : 'origin', 'feat');
     expect(p.code, p.out).toBe(0);
   });
+  it('a branch cut from upstream may be pushed to origin, a fork that lags behind', () => {
+    const r = repo({ ...CONFIG, boundaries: [] });
+    for (const name of ['origin', 'upstream']) {
+      const bare = temp();
+      r.run('git', ['init', '-q', '--bare', bare]);
+      r.git('remote', 'add', name, bare);
+      r.git('push', '-q', name, 'main');
+    }
+    r.put('src/n.ts', "import 'redis';\n");
+    r.commit();
+    r.git('push', '-q', 'upstream', 'main');
+    r.settings({ ...CONFIG, boundaries: [{ name: 'cache', packages: ['redis'], only: ['src/db'] }] });
+    r.limits('--update');
+    r.commit();
+    const up = r.git('push', '-q', 'upstream', 'main');
+    expect(up.code, up.out).toBe(0);
+    r.git('checkout', '-q', '-b', 'feat');
+    r.put('src/fine.ts', 'export const f = 1;\n');
+    expect(r.commit().code).toBe(0);
+    const p = r.git('push', '-q', 'origin', 'feat');
+    expect(p.code, p.out).toBe(0);
+  });
   it('code and the rule that lists it, pushed together, are refused with the way out', () => {
     const r = repo({ ...CONFIG, boundaries: [] });
     const bare = temp();
