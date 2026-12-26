@@ -263,12 +263,12 @@ def read_text(text):
         code, inside = code_lines(text, tree)
         found, env = uses(tree)
         return {"lines": len(code), "functions": functions(tree, code, inside), "imports": found, "env": env}
-    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError) as e:
+    except (SyntaxError, ValueError, LookupError, RecursionError, MemoryError, tokenize.TokenError) as e:
         return {"error": getattr(e, "msg", None) or str(e) or type(e).__name__, "line": getattr(e, "lineno", None)}
 
 
 def main():
-    request = json.load(sys.stdin)
+    request = json.load(sys.stdin.buffer)  # always UTF-8, unlike the console's own encoding
     if "texts" in request:
         json.dump({"version": "%d.%d" % sys.version_info[:2], "texts": [read_text(t) for t in request["texts"]]}, sys.stdout)
         return
@@ -283,7 +283,7 @@ def main():
             code, inside = code_lines(text, tree)
             sizes[file] = {"lines": len(code), "functions": functions(tree, code, inside)}
             deps = dependencies(file, tree, modules)
-        except (SyntaxError, ValueError, RecursionError, MemoryError, OSError, tokenize.TokenError) as e:
+        except (SyntaxError, ValueError, LookupError, RecursionError, MemoryError, OSError, tokenize.TokenError) as e:
             if text is None:
                 try:
                     with open(file, encoding="utf-8", errors="replace") as f:

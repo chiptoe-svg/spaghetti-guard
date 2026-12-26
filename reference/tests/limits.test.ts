@@ -378,7 +378,28 @@ describe.runIf(HERE)('the ways around it that the v1.9 reviews found', () => {
     s.git('commit', '-q', '--no-verify', '-m', 'x');
     expect(s.git('push', '-q').out).toContain('!!! limits.config.json changed in this push');
   });
-  it('a branch cut from develop may be pushed, although main does not have the list of develop yet', () => {
+  it('a use that main got rid of does not come back through an older branch', () => {
+    const r = repo();
+    const bare = temp();
+    r.run('git', ['init', '-q', '--bare', bare]);
+    r.git('remote', 'add', 'origin', bare);
+    r.git('push', '-q', 'origin', 'main');
+    r.git('checkout', '-q', '-b', 'older');
+    r.put('src/fine.ts', 'export const f = 1;\n');
+    expect(r.commit().code).toBe(0);
+    r.git('checkout', '-q', 'main');
+    r.put('src/old.ts', 'export const o = 1;\n');
+    r.limits('--update');
+    expect(r.commit().code).toBe(0);
+    expect(r.git('push', '-q', 'origin', 'main').code).toBe(0);
+    r.git('merge', '-q', '--no-commit', '--no-ff', 'older');
+    r.git('checkout', 'older', '--', 'src/old.ts', LIST);
+    r.git('commit', '-q', '-m', 'merge');
+    const p = r.git('push', '-q', 'origin', 'main');
+    expect(p.out).toContain('list grown');
+    expect(p.code).not.toBe(0);
+  });
+  it.each(['by name', 'by URL'])('a branch cut from develop may be pushed %s, although main does not have the list of develop yet', (how) => {
     const r = repo({ ...CONFIG, boundaries: [] });
     const bare = temp();
     r.run('git', ['init', '-q', '--bare', bare]);
@@ -396,7 +417,7 @@ describe.runIf(HERE)('the ways around it that the v1.9 reviews found', () => {
     r.git('checkout', '-q', '-b', 'feat');
     r.put('src/fine.ts', 'export const f = 1;\n');
     expect(r.commit().code).toBe(0);
-    const p = r.git('push', '-q', 'origin', 'feat');
+    const p = r.git('push', '-q', how === 'by URL' ? bare : 'origin', 'feat');
     expect(p.code, p.out).toBe(0);
   });
   it('code and the rule that lists it, pushed together, are refused with the way out', () => {

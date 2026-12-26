@@ -758,6 +758,11 @@ function basesOf(commit, refs) {
     if (mb.status !== 0) throw new Fail(`no merge base between ${ref} and ${commit}`);
     if (showAt(mb.stdout.trim(), LIST) !== null) out.push(mb.stdout.trim());
   }
+  if (out.length > 1) {
+    // Only the newest of a line counts: what it got rid of may not come back through an older one.
+    const r = git(['merge-base', '--independent', ...new Set(out)]);
+    if (r.status === 0) return r.stdout.split('\n').filter(Boolean);
+  }
   if (out.length > 0) return [...new Set(out)];
   // Nothing published has a list yet: compare with the first one this branch had.
   const first = git(['log', '--diff-filter=A', '--format=%H', '--reverse', commit, '--', LIST]).stdout.split('\n')[0];
@@ -807,9 +812,10 @@ async function check({ staged, commit, base }) {
   };
   const bases = commit ? basesOf(commit, base) : parentsInTheMaking();
   // A rule that only warns speaks about files this change touches; run by hand, about all of them.
-  const touched = tree && bases.length > 0 ? new Set(bases.flatMap((b) => git(['diff', '--name-only', '--no-renames', '-z', b, tree]).stdout.split('\0'))) : null;
-  // Broken before this change and not touched by it: no reason to stop the change.
-  for (const [f, why] of unreadable) (adviceOnly || (touched && !touched.has(f)) ? warn : fail)(why);
+  const changed = tree ? bases.map((b) => new Set(git(['diff', '--name-only', '--no-renames', '-z', b, tree]).stdout.split('\0'))) : [];
+  const touched = changed.length > 0 ? new Set(changed.flatMap((s) => [...s])) : null;
+  // The same as in one of the commits this comes from: no reason to stop the change.
+  for (const [f, why] of unreadable) (adviceOnly || changed.some((s) => !s.has(f)) ? warn : fail)(why);
   for (const v of worse(renamed(list, moved), found, c)) {
     if (isAllowed(v, c.growthAllowance)) spent++;
     else if (!blocks(v, c)) {
@@ -888,7 +894,7 @@ async function readLog() {
     console.log('nothing logged yet: the hooks have not warned about or refused anything in this clone');
     return 0;
   }
-  const { found } = await measureSource(diskSource(), c);
+  const { found } = await measureSource(diskSource(), c, true);
   const now = (e) => {
     const f = found[e.file];
     if (e.kind === 'file') return f?.fileLines ?? 0;
@@ -922,13 +928,14 @@ async function update(init) {
   const committed = showAt('HEAD', LIST);
   if (init && committed !== null) throw new Fail(`${LIST} is already committed, so --init is refused; use ${UPDATE}`);
   if (!init && !existsSync(p)) throw new Fail(`${LIST} is missing. Restore it (git checkout -- ${LIST}), or pass --init to create the first one`);
-  const { found, files } = await measureSource(diskSource(), c);
+  const { found, files, unreadable } = await measureSource(diskSource(), c, !init);
+  for (const why of unreadable.values()) console.error(`warning: ${why}; its entry stays as it is`);
   let next = found;
   if (!init) {
     // Against the committed list, so that numbers raised by hand are put back.
     const cur = committed === null ? parseList(readFileSync(p, 'utf8'), LIST) : renamed(parseList(committed, `${LIST} at HEAD`), renamesTo('HEAD', 'worktree'));
     next = lowered(cur, found);
-    for (const f of sparseFiles()) if (cur[f]) next[f] = cur[f];
+    for (const f of [...sparseFiles(), ...unreadable.keys()]) if (cur[f]) next[f] = cur[f];
     let bad;
     if (committed === null) bad = worse(cur, next, c).filter((v) => blocks(v, c));
     else {

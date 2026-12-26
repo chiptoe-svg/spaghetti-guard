@@ -13,7 +13,7 @@ An optional guard, in trial (#12): limits with a level for each rule, for TypeSc
 - Set up from the trial branch? Copy `limits.mjs`, `measure_python.py` and `hooks/limits-gate.sh` again.
 - `measure_python.py`: a file's own encoding line is honored, a long f-string counts the same on every Python version (it did not in v1.9.1 when values stood on lines of their own), and code beside a loose string counts.
 - Existing ratchet tools (ESLint suppressions, eslint-seatbelt, Betterer) were tried and not used: `docs/MAINTAINING.md`.
-- An independent review found five faults, four of them wrong refusals; all fixed, each with a test. What stays is in `limits.md`, "What it does not stop". Not known yet: whether agents act on the warnings.
+- An independent review in two rounds found nine serious faults, most of them wrong refusals; all fixed, each with a test except where only the text changed. What stays is in `limits.md`, "What it does not stop". Not known yet: whether agents act on the warnings.
 
 ## v1.9.1 (2026-12-25)
 

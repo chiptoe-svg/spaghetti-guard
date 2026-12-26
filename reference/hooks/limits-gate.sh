@@ -42,6 +42,8 @@ case "$1" in
     ;;
   push)
     remote=${2:-origin}
+    # Pushed by URL there is nothing under that name; origin is the best guess.
+    [ -n "$(git for-each-ref --count=1 "refs/remotes/$remote" 2>/dev/null </dev/null)" ] || remote=origin
     while read -r local_ref local_sha remote_ref remote_sha; do
       case "$local_sha" in *[!0]*) ;; *) continue ;; esac # branch deletion
       commit=$(git rev-parse -q --verify "$local_sha^{commit}" </dev/null) || continue

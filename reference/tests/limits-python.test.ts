@@ -225,6 +225,44 @@ print(json.dumps(a))
     expect(r.commit().code).not.toBe(0);
   });
 
+  it('merging in a file that this Python cannot read is not refused, and --update still works', () => {
+    const r = repo();
+    r.git('checkout', '-q', '-b', 'feat');
+    r.put('app/fine.py', 'a = 1\n');
+    expect(r.commit().code).toBe(0);
+    r.git('checkout', '-q', 'main');
+    r.put('app/x.py', 'def f(:\n');
+    r.git('add', '-A');
+    r.git('commit', '-q', '--no-verify', '-m', 'newer syntax');
+    r.git('checkout', '-q', 'feat');
+    const m = r.git('merge', '-q', '-m', 'merge', 'main');
+    expect(m.code, m.out).toBe(0);
+    r.git('mv', 'app/big.py', 'app/large.py');
+    const u = r.limits('--update');
+    expect(u.code, u.out).toBe(0);
+    expect(u.out).toContain('warning: cannot read app/x.py:1');
+    const c = r.commit();
+    expect(c.code, c.out).toBe(0);
+  });
+
+  it('--update keeps the entry of a listed file that it cannot read', () => {
+    const r = repo();
+    r.put('app/old.py', 'import psycopg\ndef f(:\n');
+    r.git('add', '-A');
+    r.git('commit', '-q', '--no-verify', '-m', 'broken');
+    expect(r.limits('--update').code).toBe(0);
+    expect(r.list()['app/old.py']).toEqual({ boundaries: { database: 1 } });
+  });
+
+  it('text outside ASCII is read whatever the console of the machine uses, and an odd encoding line is only that file\'s problem', () => {
+    const r = repo();
+    r.put('app/x.py', '# caf\u00e9 \u8868\nimport psycopg\n');
+    const text = { input: JSON.stringify({ texts: [Buffer.from('# caf\u00e9 \u8868\nimport psycopg\n').toString('latin1'), '# coding: rot13\n'] }), encoding: 'utf8' as const, env: { ...process.env, PYTHONIOENCODING: 'cp1252' } };
+    const said = JSON.parse(spawnSync('python3', [path.join(ROOT, 'scripts/arch/measure_python.py')], text).stdout);
+    expect(said.texts[0].imports).toHaveLength(1);
+    expect(said.texts[1].error).toBeTruthy();
+  });
+
   it('new settings are not refused because an older version of a file could not be read', () => {
     const { languages: _l, ...js } = CONFIG;
     const r = repo({ ...js, languages: ['python'], ignore: ['app/p2.py'] }, { 'app/p2.py': 'print "x"\n' });
