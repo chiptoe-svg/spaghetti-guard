@@ -56,9 +56,22 @@ const PYTHON = {
   envName: 'os.environ or os.getenv',
 };
 const MAX_FUNCTION_LINES = 100; // likewise
-const RECENT_COMMITS = 500; // enough to rank files in a busy repo
+const RECENT_COMMITS = 100; // what is being worked on now: the first number
+const MORE_COMMITS = 500; // the longer view behind it
 const SPREAD_FILES = 3; // on a flat repo: a database package in this many files is spread (judgment)
 const EDGES_SHOWN = 12; // per folder loop in the text report; --json has all
+// Reached without an import: a framework or a config loads these by name. Only used to not call them unused.
+const STARTED_BY_NAME = new RegExp(
+  [
+    String.raw`(?:^|\/)app\/(?:.*\/)?(?:page|layout|route|loading|error|global-error|not-found|template|default|sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)\.[jt]sx?$`,
+    String.raw`(?:^|\/)(?:pages|routes|migrations|commands)\/`,
+    String.raw`(?:^|\/)(?:middleware|instrumentation|proxy)\.[jt]s$`,
+    String.raw`\.(?:config|stories)\.[cm]?[jt]sx?$`,
+    String.raw`(?:^|\/)(?:__init__|__main__|conftest|setup|manage|wsgi|asgi)\.py$`,
+  ].join('|'),
+);
+// Helpers for tests, by folder or by name: not the app's code, so neither unused nor a user of it.
+const TEST_HELPER = /(?:^|\/)(?:tests?|testing|test-utils?|test-helpers?|e2e|cypress|(?:__)?(?:fixtures?|mocks?)(?:__)?)\/|(?:^|[/._-])(?:fakes?|mocks?|stubs?|fixtures?)(?:[._-][^/]*)?$/i;
 const SKIP_DIRS = new Set(['node_modules', 'site-packages', 'venv', '__pycache__', 'dist', 'build']);
 // A valid npm package name (validate-npm-package-name), for telling a package subpath from an alias.
 const NPM_NAME = /^(?:@[a-z0-9-*~][a-z0-9-*._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
@@ -159,6 +172,27 @@ function workspaces() {
   return null;
 }
 
+/** Those of `files` that git ignores; a tracked file is never one of them. None outside a git repo. */
+function ignoredByGit(files) {
+  const inRepo = files.filter((f) => !f.startsWith('../') && !path.isAbsolute(f));
+  if (inRepo.length === 0) return new Set();
+  const r = spawnSync('git', ['check-ignore', '-z', '--stdin'], { encoding: 'utf8', input: inRepo.join('\0'), maxBuffer: 1 << 28 });
+  return new Set(r.status === 0 ? r.stdout.split('\0').filter(Boolean) : []);
+}
+
+/** Folders with a package of their own, when no workspace ties them together. */
+function packageFolders(files) {
+  const named = files.filter((f) => {
+    if (f.endsWith('.toml')) return true;
+    try {
+      return Boolean(JSON.parse(readFileSync(f, 'utf8')).name); // without a name it only marks a folder as ESM, for example
+    } catch {
+      return false;
+    }
+  });
+  return [...new Set(named.map((f) => path.posix.dirname(f)))].sort();
+}
+
 /** Files under `dir` with a matching name, skipping installs, builds and dot folders. */
 function filesUnder(dir, wanted, ignored = () => false) {
   const out = [];
@@ -192,6 +226,10 @@ function readPythonFiles(files, folders) {
   throw new Fail(`${failed}, so the Python files were not measured (Python 3.8 or later is needed)`);
 }
 
+const isTypeOnly = (d) => (d.dependencyTypes ?? []).includes('type-only');
+/** Loaded when the line runs, not when the file loads: `import()`, or a Python import inside a function. */
+const isLazy = (d) => d.dynamic === true || (d.dependencyTypes ?? []).includes('dynamic-import');
+
 /**
  * Loops between neighbours: at every level, the files and folders directly in one folder. This
  * is what import-linter's `acyclic_siblings` contract checks. A circle through a package's own
@@ -208,15 +246,18 @@ function siblingLoops(modules, files) {
       let n = 0;
       while (n < a.length - 1 && n < b.length - 1 && a[n] === b[n]) n++;
       if (a[n] === b[n] || a[n] === '__init__.py' || b[n] === '__init__.py') continue;
-      const typeOnly = m.dependencies.filter((d) => d.resolved === to).every((d) => d.dependencyTypes.includes('type-only'));
+      const how = m.dependencies.filter((d) => d.resolved === to);
+      const typeOnly = how.every(isTypeOnly);
+      const lazy = !typeOnly && how.every((d) => isTypeOnly(d) || isLazy(d));
       const level = a.slice(0, n).join('/');
       const [from, dest] = [a, b].map((x) => x.slice(0, n + 1).join('/'));
       if (!levels.has(level)) levels.set(level, new Map());
       const edges = levels.get(level);
       const k = `${from}\0${dest}`;
-      if (!edges.has(k)) edges.set(k, { from, to: dest, imports: 0, typeOnly: 0 });
+      if (!edges.has(k)) edges.set(k, { from, to: dest, imports: 0, typeOnly: 0, lazy: 0 });
       edges.get(k).imports++;
       if (typeOnly) edges.get(k).typeOnly++;
+      if (lazy) edges.get(k).lazy++;
     }
   }
   const out = [];
@@ -225,7 +266,9 @@ function siblingLoops(modules, files) {
     const nodes = [...new Set(edges.flatMap((e) => [e.from, e.to]))].sort();
     for (const members of components(nodes, adjacencyOf(edges.map((e) => [e.from, e.to])))) {
       const inLoop = new Set(members);
-      out.push({ folders: members, edges: edges.filter((e) => inLoop.has(e.from) && inLoop.has(e.to)) });
+      const own = edges.filter((e) => inLoop.has(e.from) && inLoop.has(e.to));
+      const atLoad = own.filter((e) => e.imports > e.typeOnly + e.lazy).map((e) => [e.from, e.to]);
+      out.push({ folders: members, edges: own, ...(components(members, adjacencyOf(atLoad)).length === 0 ? { lazyOnly: true } : {}) });
     }
   }
   return out;
@@ -261,9 +304,10 @@ function linterSees(members) {
 
 /** The Python rows of the table in SKILL.md. */
 function pickPython(m, unparsed) {
-  const loops = m.folderLoops.length;
-  const circles = m.fileCycles.withoutTypeOnly.count;
-  const seen = m.folderLoops.filter((l) => linterSees(l.folders)).length;
+  const atLoad = m.folderLoops.filter((l) => !l.lazyOnly);
+  const loops = atLoad.length;
+  const circles = m.fileCycles.atLoad.count;
+  const seen = atLoad.filter((l) => linterSees(l.folders)).length;
   if (seen > 0) {
     return { pick: 'import-linter', row: 'Python with a loop', reason: `${plural(seen, 'loop')} between neighbours in a package: break ${seen === 1 ? 'it' : 'them'} first (cleanup.md); "Python: import-linter" in SKILL.md can keep them out after that` };
   }
@@ -272,6 +316,9 @@ function pickPython(m, unparsed) {
   }
   if (unparsed.count > 0) {
     return { pick: 'undecided', row: 'not measured', reason: `no loop seen, but the imports of ${plural(unparsed.count, 'file')} could not be read, so one may be missing` };
+  }
+  if (m.folderLoops.length > 0) {
+    return { pick: 'none', row: 'Python without a loop', reason: `the only ${m.folderLoops.length === 1 ? 'loop is' : 'loops are'} closed by an import inside a function, so nothing breaks at start-up. Leave it, or move that one function (cleanup.md). import-linter would count it` };
   }
   if (circles > 0) {
     return { pick: 'none', row: 'Python without a loop', reason: `the only circles go through a package's own __init__.py, which import-linter does not check. Most are harmless; if one breaks a start-up, import from the file itself instead of from the package` };
@@ -394,10 +441,11 @@ const adjacencyOf = (pairs) => {
   return adj;
 };
 
-function measureGraph(json, folders, { withTests = false, ignored = () => false, lang = JS, read = null } = {}) {
+function measureGraph(json, folders, { withTests = false, ignored = () => false, gitIgnored = new Set(), tsConfig = null, lang = JS, read = null } = {}) {
   const byRoot = new Map(); // source folder -> code files
   let testFilesLeftOut = 0;
   let skippedComponentFiles = 0;
+  let gitIgnoredLeftOut = 0;
   for (const m of json.modules) {
     if (m.coreModule || typeof m.source !== 'string') continue;
     if (m.source.split('/').includes('node_modules') || ignored(m.source)) continue;
@@ -408,6 +456,10 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
       continue;
     }
     if (!lang.code.test(m.source) || lang.leaveOut.test(m.source)) continue;
+    if (gitIgnored.has(m.source)) {
+      gitIgnoredLeftOut++;
+      continue;
+    }
     if (!withTests && lang.test.test(m.source)) {
       testFilesLeftOut++;
       continue;
@@ -416,15 +468,18 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
     byRoot.get(root).push(m.source);
   }
   if (byRoot.size === 0) {
-    throw new Fail(`no ${lang === JS ? 'TS/JS file was cruised' : 'Python file to measure'} inside ${folders.join(', ')}: ${lang === JS ? 'not a TS/JS repo, or ' : 'only tests or generated files, or '}the wrong folders`);
+    throw new Fail(`no ${lang === JS ? 'TS/JS file was cruised' : 'Python file to measure'} inside ${folders.join(', ')}: ${lang === JS ? 'not a TS/JS repo, or ' : 'only tests or generated files, or '}the wrong folders${gitIgnoredLeftOut > 0 ? ` (${plural(gitIgnoredLeftOut, 'git-ignored file')} left out)` : ''}`);
   }
   const roots = groupingRoots(byRoot);
   const code = new Map(); // file -> top-level folder
   for (const [root, list] of byRoot) for (const f of list) code.set(f, folderOf(f, roots.get(root)));
 
   // One entry per file pair; a pair is type-only only when every import behind it is.
-  const pairs = new Map(); // `${from}\0${to}` -> { from, to, typeOnly }
+  // `hard`: at least one import that runs when the file loads. `types`: at least one type-only import.
+  const pairs = new Map(); // `${from}\0${to}` -> { from, to, typeOnly, hard, types }
   const unresolvedLocal = [];
+  const nowhere = [];
+  const exists = finder(code, folders, tsConfig);
   let unresolvedPackages = 0;
   for (const m of json.modules) {
     if (!code.has(m.source)) continue;
@@ -432,23 +487,30 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
       if (d.coreModule) continue;
       if (d.couldNotResolve) {
         const spec = d.module ?? d.resolved ?? '';
-        if (d.local || isLocalSpecifier(spec, folders)) unresolvedLocal.push(`${m.source} -> ${spec}`);
+        if (!d.local && !exists(m.source, spec)) nowhere.push(`${m.source} -> ${spec}`);
+        else if (d.local || isLocalSpecifier(spec, folders)) unresolvedLocal.push(`${m.source} -> ${spec}`);
         else unresolvedPackages++;
         continue;
       }
       if (!code.has(d.resolved) || d.resolved === m.source) continue;
-      const typeOnly = (d.dependencyTypes ?? []).includes('type-only');
+      const typeOnly = isTypeOnly(d);
       const k = `${m.source}\u0000${d.resolved}`;
+      if (!pairs.has(k)) pairs.set(k, { from: m.source, to: d.resolved, typeOnly: true, hard: false, types: false });
       const cur = pairs.get(k);
-      if (cur) cur.typeOnly = cur.typeOnly && typeOnly;
-      else pairs.set(k, { from: m.source, to: d.resolved, typeOnly });
+      cur.typeOnly &&= typeOnly;
+      cur.types ||= typeOnly;
+      cur.hard ||= !typeOnly && !isLazy(d);
     }
   }
   unresolvedLocal.sort();
+  nowhere.sort();
   const files = [...code.keys()].sort();
   const all = [...pairs.values()];
   const cyclesAll = components(files, adjacencyOf(all.map((p) => [p.from, p.to])));
-  const cyclesRuntime = components(files, adjacencyOf(all.filter((p) => !p.typeOnly).map((p) => [p.from, p.to])));
+  const circlesOf = (keep) => components(files, adjacencyOf(all.filter(keep).map((p) => [p.from, p.to])));
+  const cyclesRuntime = circlesOf((p) => !p.typeOnly);
+  const cyclesAtLoad = circlesOf((p) => p.hard);
+  const cyclesNotLazy = circlesOf((p) => p.hard || p.types);
 
   const perDir = new Map();
   for (const f of files) {
@@ -474,15 +536,28 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
   const topFolders = [...new Set(code.values())].sort();
   const folderLoops = components(topFolders, adjacencyOf(edgeList.map((e) => [e.from, e.to]))).map((members) => {
     const inLoop = new Set(members);
-    return { folders: members, edges: edgeList.filter((e) => inLoop.has(e.from) && inLoop.has(e.to)) };
+    const edges = edgeList.filter((e) => inLoop.has(e.from) && inLoop.has(e.to));
+    // The files directly in a source folder count as one folder. When a loop falls apart without
+    // them, and all the rest of it lies below them, the grouping made it: helpers at the top that
+    // everything uses, and a main file that uses everything.
+    const root = members.find((f) => [...roots.values()].includes(f) && members.every((x) => x === f || f === '.' || x.startsWith(`${f}/`)));
+    const rest = root === undefined ? [] : edges.filter((e) => e.from !== root && e.to !== root).map((e) => [e.from, e.to]);
+    const throughRoot = root !== undefined && components(members, adjacencyOf(rest)).length === 0;
+    return { folders: members, edges, ...(throughRoot ? { throughRoot: { folder: root, files: perDir.get(root) } } : {}) };
   });
 
+  const sizes = new Map();
+  const limits = measureLimits(json, files, flattest.share > 0.5, lang, read, sizes);
+  const found = onlyTests(json, files, lang, (f) => ignored(f) || gitIgnored.has(f)).map((x) => ({ file: x.file, lines: sizes.get(x.file) ?? 0, namedIn: x.namedIn }));
+  const unused = found.filter((x) => !x.namedIn).map(({ file, lines }) => ({ file, lines }));
   return {
     files: files.length,
-    limits: measureLimits(json, files, flattest.share > 0.5, lang, read),
+    limits,
+    onlyTests: { files: unused.length, lines: unused.reduce((n, f) => n + f.lines, 0), list: unused, named: found.filter((x) => x.namedIn) },
+    gitIgnoredLeftOut,
     testFilesLeftOut,
     skippedComponentFiles,
-    unresolved: { local: { count: unresolvedLocal.length, examples: unresolvedLocal.slice(0, 5) }, packages: unresolvedPackages },
+    unresolved: { local: { count: unresolvedLocal.length, examples: unresolvedLocal.slice(0, 5) }, nowhere: { count: nowhere.length, examples: nowhere.slice(0, 5) }, packages: unresolvedPackages },
     codeFolders: perDir.size,
     flattest,
     grouping: [...roots].filter(([r, g]) => r !== g).map(([folder, groupedBy]) => ({ folder, groupedBy })),
@@ -490,9 +565,105 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
     fileCycles: {
       all: { count: cyclesAll.length, cycles: cyclesAll },
       withoutTypeOnly: { count: cyclesRuntime.length, cycles: cyclesRuntime },
+      atLoad: { count: cyclesAtLoad.length, cycles: cyclesAtLoad },
+      withoutLazy: { count: cyclesNotLazy.length, cycles: cyclesNotLazy },
     },
     folderLoops,
   };
+}
+
+/**
+ * Could an import that did not resolve be a file that matters here? A relative or absolute path
+ * says exactly where the file should be. When nothing is there (a URL the browser asks for, say),
+ * it cannot be part of a circle. An alias can point anywhere, so for those the answer is yes.
+ */
+function finder(code, folders, tsConfig) {
+  const bare = (f) => f.replace(/\.[^./]+$/, '');
+  const stems = new Set([...code.keys()].flatMap((f) => [f, bare(f)]));
+  let rootDirs = false; // lets a relative path point into another folder
+  try {
+    rootDirs = /"rootDirs"/.test(readFileSync(tsConfig ?? 'tsconfig.json', 'utf8'));
+  } catch {
+    // no tsconfig
+  }
+  const there = (p) => {
+    if (stems.has(p) || stems.has(bare(p)) || stems.has(`${p}/index`)) return true;
+    if (existsSync(p)) return true;
+    try {
+      return readdirSync(path.posix.dirname(p)).some((n) => [path.posix.basename(p), bare(path.posix.basename(p))].includes(bare(n)));
+    } catch {
+      return false;
+    }
+  };
+  return (source, spec) => {
+    if (rootDirs || !/^(?:\.{0,2}\/|\.{1,2}$)/.test(spec)) return true;
+    const p = spec.replace(/[?#].*$/, '');
+    if (p.startsWith('/')) return ['.', ...folders].some((f) => there(path.posix.join(f, p)));
+    return there(path.posix.join(path.posix.dirname(source), p));
+  };
+}
+
+/** Files that only tests import, with everything only those use. A file nobody imports is a start, not unused. */
+function onlyTests(json, files, lang, ignored) {
+  const isTest = (f) => lang.test.test(f) || TEST_HELPER.test(f);
+  const manifest = ['package.json', 'pyproject.toml'].map((f) => (existsSync(f) ? readFileSync(f, 'utf8') : '')).join('\n');
+  const started = (f) => {
+    if (STARTED_BY_NAME.test(f)) return true;
+    const stem = f.replace(/\.[^./]+$/, '');
+    for (const name of [stem, stem.split('/').join('.')]) {
+      for (let at = manifest.indexOf(name); at !== -1; at = manifest.indexOf(name, at + 1)) if (!/[\w/-]/.test(manifest[at + name.length] ?? '')) return true;
+    }
+    try {
+      return /^#!|^if __name__ ==/m.test(readFileSync(f, 'utf8'));
+    } catch {
+      return false;
+    }
+  };
+  const importers = new Map(files.map((f) => [f, new Set()]));
+  const uses = new Map();
+  for (const m of json.modules) {
+    if (m.source.split('/').includes('node_modules') || ignored(m.source)) continue;
+    for (const d of m.dependencies ?? []) {
+      if (d.resolved === m.source || !importers.has(d.resolved)) continue;
+      importers.get(d.resolved).add(m.source);
+      if (!uses.has(m.source)) uses.set(m.source, new Set());
+      uses.get(m.source).add(d.resolved);
+    }
+  }
+  const dead = new Set(files.filter((f) => !isTest(f) && importers.get(f).size > 0));
+  const inUse = [...dead].filter((f) => started(f) || [...importers.get(f)].some((i) => !isTest(i) && !dead.has(i)));
+  while (inUse.length > 0) {
+    const f = inUse.pop();
+    if (!dead.delete(f)) continue;
+    inUse.push(...(uses.get(f) ?? []));
+  }
+  // What is left and hangs off a test; two files that only import each other prove nothing.
+  const out = new Set();
+  const todo = [...dead].filter((f) => [...importers.get(f)].some(isTest));
+  while (todo.length > 0) {
+    const f = todo.pop();
+    if (out.has(f) || !dead.has(f)) continue;
+    out.add(f);
+    todo.push(...(uses.get(f) ?? []));
+  }
+  // A folder that was not measured, a shell script or the docs may use it all the same.
+  const namedIn = (f) => {
+    const parts = f.replace(/\.[^./]+$/, '').split('/');
+    const name = parts.slice(parts.at(-1) === 'index' ? -2 : -1)[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const r = spawnSync('git', ['grep', '-lzIE', `[/."'\`]${name}([^A-Za-z0-9_-]|$)`], { encoding: 'utf8', maxBuffer: 1 << 28 });
+    return r.status === 0 ? r.stdout.split('\0').find((x) => x && x !== f && !out.has(x) && !isTest(x) && !/(?:^|\/)CHANGELOG/i.test(x)) : undefined;
+  };
+  const named = new Map([...out].map((f) => [f, namedIn(f)]).filter(([, where]) => where));
+  // What a file that is probably used needs is used as well.
+  const kept = new Set();
+  const next = [...named.keys()].flatMap((f) => [...(uses.get(f) ?? [])]);
+  while (next.length > 0) {
+    const f = next.pop();
+    if (kept.has(f)) continue;
+    kept.add(f);
+    next.push(...(uses.get(f) ?? []));
+  }
+  return [...out].filter((f) => named.has(f) || !kept.has(f)).sort().map((file) => ({ file, namedIn: named.get(file) }));
 }
 
 /**
@@ -618,7 +789,7 @@ function readWithTypescript(ts, file, text) {
  * how far database packages, fetch and process.env are spread (the last two by a text search).
  * `flat`: most files sit in one folder, so a folder count says nothing and files are counted.
  */
-function measureLimits(json, files, flat, lang, readPython) {
+function measureLimits(json, files, flat, lang, readPython, sizeOf) {
   const code = new Set(files);
   const spreadOf = (list) => ({ files: list.length, folders: new Set(list.map((f) => path.posix.dirname(f))).size });
   const sizes = [];
@@ -650,6 +821,7 @@ function measureLimits(json, files, flat, lang, readPython) {
     }
   }
   const databases = [...users].map(([name, set]) => ({ package: name, ...spreadOf([...set]) })).sort((a, b) => b.files - a.files);
+  for (const s of sizes) sizeOf.set(s.file, s.lines);
   sizes.sort((a, b) => b.lines - a.lines || (a.file < b.file ? -1 : 1));
   const over = sizes.length === 0 ? null : sizes.filter((x) => x.lines > MAX_FILE_LINES).length;
   functions.sort((a, b) => b.lines - a.lines || (a.file < b.file ? -1 : 1));
@@ -668,35 +840,71 @@ function measureLimits(json, files, flat, lang, readPython) {
   if (databases.some(isSpread)) suggest.push('one rule');
   for (const d of databases) d.spread = isSpread(d);
   const recent = recentChanges();
-  const withChanges = (x) => (recent?.counts ? { ...x, changes: recent.counts.get(x.file) ?? 0 } : x);
+  const withChanges = (x) => {
+    if (!recent?.counts) return x;
+    const y = { ...x, changes: recent.counts.get(x.file) ?? 0 };
+    if (recent.recentCommits) {
+      y.recent = recent.recentCounts.get(x.file) ?? 0;
+      if (recent.added.has(x.file)) y.isNew = true;
+    }
+    return y;
+  };
   const largest = sizes.slice(0, 5).map(withChanges);
   const overLimit = sizes.filter((x) => x.lines > MAX_FILE_LINES).map(withChanges);
-  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, shallow: recent?.shallow ?? false, largest, overLimit, functions: (ts || readPython) && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest };
+  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, recentCommits: recent?.recentCommits ?? null, shallow: recent?.shallow ?? false, largest, overLimit, functions: (ts || readPython) && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest };
 }
 
-/** How many of the last commits touched each file, or null outside a git repo. Merges are left out. */
+/**
+ * How many of the last commits touched each file, over the long and the short stretch, or null
+ * outside a git repo. Merges are left out. `added`: files that are new in the short one.
+ */
 function recentChanges() {
-  const r = spawnSync('git', ['log', `-${RECENT_COMMITS}`, '--no-merges', '--relative', '--name-only', '--format=%x00', '-z'], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  const log = (n, what) => spawnSync('git', ['log', `-${n}`, '--no-merges', '--relative', what, '--format=%x00', '-z'], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  const count = (r) => {
+    const counts = new Map();
+    for (const chunk of r.stdout.split('\0')) {
+      const f = chunk.replace(/^\n/, '');
+      if (f) counts.set(f, (counts.get(f) ?? 0) + 1);
+    }
+    return counts;
+  };
+  // --diff-filter would look further back for commits that match, so the status is read here.
+  const added = (r) => {
+    const parts = r.stdout.split('\0').map((x) => x.replace(/^\n/, '')).filter(Boolean);
+    const out = new Set();
+    for (let i = 0; i < parts.length; i += 2) {
+      const status = parts[i][0];
+      if (status === 'R' || status === 'C') i++; // the old name comes first
+      if (status === 'A' || status === 'R' || status === 'C') out.add(parts[i + 1]);
+    }
+    return out;
+  };
+  const r = log(MORE_COMMITS, '--name-only');
   if (r.status !== 0) return null;
   const shallow = spawnSync('git', ['rev-parse', '--is-shallow-repository'], { encoding: 'utf8' }).stdout.trim() === 'true';
   if (shallow) return { shallow, commits: null, counts: null }; // most of the history is not here
-  const counts = new Map();
-  for (const chunk of r.stdout.split('\0')) {
-    const f = chunk.replace(/^\n/, '');
-    if (f) counts.set(f, (counts.get(f) ?? 0) + 1);
-  }
-  return { commits: spawnSync('git', ['rev-list', '--count', '--no-merges', `--max-count=${RECENT_COMMITS}`, 'HEAD'], { encoding: 'utf8' }).stdout.trim() * 1, counts };
+  const commits = Number(spawnSync('git', ['rev-list', '--count', '--no-merges', `--max-count=${MORE_COMMITS}`, 'HEAD'], { encoding: 'utf8' }).stdout.trim());
+  if (commits <= RECENT_COMMITS) return { commits, counts: count(r) };
+  return { commits, counts: count(r), recentCommits: RECENT_COMMITS, recentCounts: count(log(RECENT_COMMITS, '--name-only')), added: added(log(RECENT_COMMITS, '--name-status')) };
 }
 
 function limitsText(l, lang) {
   const at = (s) => plural(s.files, 'file') + (l.flat ? '' : ` in ${plural(s.folders, 'folder')}`);
+  const changed = (f) => {
+    if (!l.commits) return '';
+    if (!l.recentCommits) return `, changed in ${f.changes} of the last ${l.commits} commits`;
+    return `, changed in ${f.recent} of the last ${l.recentCommits} commits (${f.changes} of the last ${l.commits})${f.isNew ? '; new here, so changes from before a move are not counted' : ''}`;
+  };
   const lines = [];
   if (l.over === null) lines.push('file sizes: not read (the files are not here)');
   else {
     lines.push(`files over ${l.maxFileLines} lines of code (blank lines and comments left out): ${l.over}; largest:`);
-    for (const f of l.largest) lines.push(`  ${f.file}: ${f.lines} lines${l.commits ? `, changed in ${f.changes} of the last ${l.commits} commits` : ''}`);
-    const busy = l.overLimit.filter((f) => f.changes > 0).sort((a, b) => b.changes - a.changes).slice(0, 3);
-    if (busy.length > 0) lines.push(`changed most often among them: ${busy.map((f) => `${f.file} (${f.changes} of the last ${l.commits} commits)`).join(', ')}`);
+    for (const f of l.largest) lines.push(`  ${f.file}: ${f.lines} lines${changed(f)}`);
+    // What is being worked on now comes first; the longer view only when nothing long was touched lately.
+    const now = l.overLimit.some((f) => f.recent > 0);
+    const times = (f) => (now ? f.recent : f.changes);
+    const busy = l.overLimit.filter((f) => times(f) > 0).sort((a, b) => times(b) - times(a) || b.changes - a.changes).slice(0, 3);
+    if (busy.length > 0) lines.push(`changed most often among them: ${busy.map((f) => `${f.file} (${times(f)} of the last ${now ? l.recentCommits : l.commits} commits)`).join(', ')}`);
     if (l.shallow) lines.push('how often each file changed: not counted in a shallow clone (git fetch --unshallow)');
   }
   if (l.functions) {
@@ -722,8 +930,10 @@ function limitsText(l, lang) {
 
 /** SKILL.md Step 0 table, top to bottom; the first row that fits. */
 function pick(m, ws) {
-  const circles = m.fileCycles.all.count;
-  const loops = m.folderLoops.length;
+  const circles = m.fileCycles.withoutLazy.count;
+  const allLoops = m.folderLoops.length;
+  const throughRoot = m.folderLoops.filter((l) => l.throughRoot);
+  const loops = allLoops - throughRoot.length;
   if (ws) {
     return {
       pick: 'none',
@@ -751,7 +961,7 @@ function pick(m, ws) {
     const why = flat
       ? `mostly one flat folder (${m.flattest.files} of ${m.files} code files directly in ${m.flattest.folder})`
       : `under about 5 top-level folders that hold code (${m.topFolders})`;
-    const noted = loops > 0 ? ' (folder loop noted above)' : '';
+    const noted = allLoops > 0 ? ' (folder loop noted above)' : '';
     const row = 'mostly one flat folder, or under about 5 code folders';
     return circles > 0
       ? { pick: 'cycles', row, reason: `${why}, and ${circles} file-level circle(s)${noted}` }
@@ -763,6 +973,14 @@ function pick(m, ws) {
       row: '5 or more code folders with a folder loop or upward imports',
       reason: `${m.topFolders} top-level code folders and ${loops} loop(s) between them: the full gate`,
     };
+  }
+  if (throughRoot.length > 0) {
+    const { folder, files } = throughRoot[0].throughRoot;
+    const why = `the only folder loop runs through the ${files} files directly in ${folder}, counted as one folder; the folders under it do not loop among themselves`;
+    const row = 'a folder loop made only by the files directly in a source folder';
+    return circles > 0
+      ? { pick: 'cycles', row, reason: `${why}. ${circles} file-level circle(s)` }
+      : { pick: 'none', row, reason: `${why}, and there is no file-level circle that matters` };
   }
   // No row fits: upward imports cannot be seen without a layer table.
   return {
@@ -785,6 +1003,8 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 function text(r) {
   const lines = [];
   if (r.javascriptFailed) lines.push(`TypeScript/JavaScript: not measured: ${r.javascriptFailed.split('\n').join(' ')}`, '');
+  if (r.packages.length > 1) lines.push(`${r.packages.length} packages and no workspace (${r.packages.slice(0, 5).join(', ')}${r.packages.length > 5 ? ', ...' : ''}): measure each on its own, with its own source folder`);
+  if (r.gitIgnored > 0) lines.push(`git-ignored files left out: ${r.gitIgnored}`);
   for (const p of r.ignoredNothing) lines.push(`--ignore ${p} matched nothing: give the path from the repo root, such as src/generated`);
   if (r.python) lines.push('== TypeScript/JavaScript ==');
   lines.push(...partText(r, r));
@@ -806,12 +1026,18 @@ function partText(r, whole) {
   if (r.skippedComponentFiles > 0) lines.push(`.vue/.svelte files not measured: ${r.skippedComponentFiles}`);
   lines.push(`local imports ${python ? 'whose file is not among those measured (left out, compiled, or made at build time)' : 'that could not be resolved'}: ${r.unresolved.local.count}${r.unresolved.packages > 0 ? ` (plus ${r.unresolved.packages} package subpath(s), left out)` : ''}`);
   for (const e of r.unresolved.local.examples) lines.push(`  ${e}`);
+  if (r.unresolved.nowhere.count > 0) {
+    lines.push(`imports of a file that is not there (a browser URL, or a file made at build time; they cannot change the counts below): ${r.unresolved.nowhere.count}`);
+    for (const e of r.unresolved.nowhere.examples) lines.push(`  ${e}`);
+  }
   lines.push(`folders that hold code: ${r.codeFolders} (${r.topFolders} top-level)`);
   for (const g of r.grouping) lines.push(`  ${g.folder} grouped by the folders under ${g.groupedBy} (all its code sits there)`);
   lines.push(`most-populated folder: ${r.flattest.folder}, ${r.flattest.files} of ${r.files} code files directly in it (${pct(r.flattest.share)})`);
+  const lazyWord = python ? 'an import inside a function' : 'a lazy import()';
   const circles = (label, c) => {
     lines.push(`file-level circular imports ${label}: ${c.count}`);
-    for (const members of c.cycles.slice(0, 10)) lines.push(`  ${members.join(', ')}`);
+    const closedLazily = (members) => c === r.fileCycles.withoutTypeOnly && !r.fileCycles.atLoad.cycles.some((x) => x.every((f) => members.includes(f)));
+    for (const members of c.cycles.slice(0, 10)) lines.push(`  ${members.join(', ')}${closedLazily(members) ? ` (closed only by ${lazyWord}; harmless at start-up)` : ''}`);
     if (c.cycles.length > 10) lines.push(`  ... and ${c.cycles.length - 10} more`);
   };
   circles('(type-only imports included)', r.fileCycles.all);
@@ -825,6 +1051,8 @@ function partText(r, whole) {
   }
   for (const loop of r.folderLoops) {
     lines.push(`  loop of ${loop.folders.length}: ${loop.folders.join(', ')}`);
+    if (loop.lazyOnly) lines.push(`    closed only by ${lazyWord}; harmless at start-up`);
+    if (loop.throughRoot) lines.push(`    runs through the ${loop.throughRoot.files} files directly in ${loop.throughRoot.folder}, counted as one folder; without them there is no loop`);
     const byWeight = [...loop.edges].sort((a, b) => b.imports - a.imports);
     for (const e of byWeight.slice(0, EDGES_SHOWN)) {
       lines.push(`    ${e.from} → ${e.to}: ${plural(e.imports, 'import')}, ${e.typeOnly} declared type-only`);
@@ -834,6 +1062,12 @@ function partText(r, whole) {
   lines.push('upward imports: not measured (they need a layer table; none is invented here)');
   const limits = limitsText(r.limits, python ? PYTHON : JS);
   lines.push(...limits.lines);
+  const { files: count, lines: size, list, named } = r.onlyTests;
+  if (count + named.length > 0) {
+    const shown = count > 0 ? `, ${plural(size, 'line')} of code: ${list.slice(0, 5).map((f) => f.file).join(', ')}${count > 5 ? ', ... (all in --json)' : ''}; tests.md says what to check before deleting` : '';
+    const more = named.length > 0 ? `; ${named.length} more ${named.length === 1 ? 'is' : 'are'} named elsewhere in the repo, so probably used (${named.slice(0, 2).map((f) => `${f.file} in ${f.namedIn}`).join(', ')}${named.length > 2 ? ', ...' : ''})` : '';
+    lines.push(`imported only by tests: ${plural(count, 'file')}${shown}${more}`);
+  }
   lines.push('');
   lines.push(`pick: ${r.pick.pick} — ${r.pick.reason}`);
   lines.push(limits.also);
@@ -852,15 +1086,19 @@ function main(argv) {
     if (p !== undefined) hit.add(p);
     return p !== undefined;
   };
-  const allPython = filesUnder('.', PYTHON.code, ignored);
+  const seenPython = filesUnder('.', PYTHON.code, ignored);
+  const jsFiles = opts.from !== null ? [] : opts.folders.flatMap((f) => filesUnder(f, CODE, ignored)).filter((f) => !JS.leaveOut.test(f));
+  const manifests = filesUnder('.', /^(?:package\.json|pyproject\.toml)$/, ignored);
+  const notInGit = ignoredByGit([...seenPython, ...jsFiles, ...manifests]);
+  const allPython = seenPython.filter((f) => !notInGit.has(f));
   const inside = allPython.filter((f) => rootOf(f, opts.folders) !== null);
-  const hasJs = opts.from !== null || opts.folders.some((f) => filesUnder(f, CODE, ignored).some((x) => !JS.leaveOut.test(x)));
+  const hasJs = opts.from !== null || jsFiles.some((f) => !notInGit.has(f));
   const how = { withTests: opts.withTests, ignored };
   if (opts.tsConfig && !existsSync(opts.tsConfig)) throw new Fail(`--ts-config ${opts.tsConfig}: no such file`);
   const measureJs = () => {
     const json = opts.from ? parseGraph(readFrom(opts.from), opts.from) : cruise(opts.folders, opts.tsConfig);
     const ws = workspaces();
-    const m = measureGraph(json, opts.folders, how);
+    const m = measureGraph(json, opts.folders, { ...how, tsConfig: opts.tsConfig, gitIgnored: ignoredByGit(json.modules.map((x) => x.source).filter((f) => typeof f === 'string' && !f.includes('node_modules/'))) });
     return { language: JS.name, ...m, workspaces: ws, pick: pick(m, ws) };
   };
   const attempt = (f) => {
@@ -882,6 +1120,8 @@ function main(argv) {
     sourceFolders: opts.folders,
     ignoredNothing: opts.ignore.filter((p) => !hit.has(p)),
     ...part,
+    gitIgnored: (js?.gitIgnoredLeftOut ?? 0) + seenPython.filter((f) => notInGit.has(f) && rootOf(f, opts.folders) !== null).length,
+    packages: workspaces() ? [] : packageFolders(manifests.filter((f) => !notInGit.has(f))),
     pythonFiles: allPython.length,
     pythonOutside: allPython.length - inside.length,
     python,

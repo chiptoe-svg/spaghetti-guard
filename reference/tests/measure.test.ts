@@ -193,7 +193,7 @@ describe('measure.mjs is standalone', () => {
     const specs = [...src.matchAll(/^\s*import\s[^'"]*['"]([^'"]+)['"]/gm)].map((m) => m[1]);
     expect(specs.length).toBeGreaterThan(0);
     expect(specs.filter((s) => !s!.startsWith('node:'))).toEqual([]);
-    expect(src).not.toMatch(/import\(/);
+    expect(src).not.toMatch(/\bimport\((?!\))/); // `import()` in a message is fine
   });
 });
 
@@ -405,7 +405,7 @@ describe('measure.mjs reports the mess that is not in the imports (v1.9)', () =>
   });
   it('--ignore leaves paths out, so broken fixtures do not make the pick undecided', () => {
     const g = cruise({ 'src/a.ts': [], 'src/fixtures/bad.ts': [] });
-    g.modules[1]!.dependencies.push({ module: './gone', resolved: './gone', couldNotResolve: true, dependencyTypes: ['unknown'] });
+    g.modules[1]!.dependencies.push({ module: '@/gone', resolved: '@/gone', couldNotResolve: true, dependencyTypes: ['unknown'] });
     const setup = files({ 'src/a.ts': 'x\n', 'src/fixtures/bad.ts': body(600) });
     expect(measure(g, ['--json', 'src'], setup).json().pick.pick).toBe('undecided');
     for (const p of ['src/fixtures', 'src/fixtures/']) {
@@ -533,7 +533,6 @@ describe('measure.mjs on Python (v1.9.1)', () => {
   it.each([
     ['absolute imports', { 'app/__init__.py': '', 'app/a.py': 'from app.b import f\n', 'app/b.py': 'import app.a\n' }, ['app']],
     ['relative imports', { 'app/__init__.py': '', 'app/a.py': 'from . import b\n', 'app/b.py': 'from .a import g\n' }, ['app']],
-    ['imports inside functions', { 'app/__init__.py': '', 'app/a.py': 'from app.b import f\n', 'app/b.py': 'def f():\n    from app import a\n    return a\n' }, ['app']],
     ['a src layout', { 'src/app/__init__.py': '', 'src/app/a.py': 'from app.b import f\n', 'src/app/b.py': 'from app.a import g\n' }, ['src']],
     ['a package below another folder', { 'backend/app/__init__.py': '', 'backend/app/a.py': 'import app.b\n', 'backend/app/b.py': 'import app.a\n' }, ['backend/app']],
   ])('finds a circle through %s', (_name, list, args) => {
@@ -687,5 +686,201 @@ describe('measure.mjs on Python (v1.9.1)', () => {
     const r = spawnSync(process.execPath, [SCRIPT, 'app'], { cwd: dir, encoding: 'utf8', env: { PATH: dir } });
     expect(r.status).toBe(2);
     expect(r.stderr).toMatch(/python3 was not found/);
+  });
+});
+
+describe('measure.mjs gives advice that fits (v1.11, issues #13, #14 and #17)', () => {
+  const write = (list: Record<string, string>) => (d: string) => {
+    for (const [f, c] of Object.entries(list)) {
+      mkdirSync(path.dirname(path.join(d, f)), { recursive: true });
+      writeFileSync(path.join(d, f), c);
+    }
+  };
+  const git = (d: string) => (...a: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: d, encoding: 'utf8' });
+  const lazy = (g: ReturnType<typeof cruise>, from: string, to: string) => {
+    g.modules.find((m) => m.source === from)!.dependencies.push({ resolved: to, dependencyTypes: ['local', 'dynamic-import'], dynamic: true } as Dep);
+    return g;
+  };
+  const body = (n: number) => 'export const a = 1;\n'.repeat(n);
+
+  // #13, 1
+  it('leaves git-ignored files out and says how many, but keeps a tracked one', () => {
+    const g = cruise({ 'src/a.ts': [], 'src/scratch/x.ts': ['unres:@/gone'], 'src/kept.ts': [] });
+    const setup = (d: string) => {
+      write({ '.gitignore': 'scratch/\nkept.ts\n', 'src/a.ts': 'x\n', 'src/scratch/x.ts': 'x\n', 'src/scratch/y.py': 'x = 1\n', 'src/kept.ts': 'x\n' })(d);
+      git(d)('init', '-q');
+      git(d)('add', '-f', 'src/a.ts', 'src/kept.ts', '.gitignore');
+    };
+    const j = measure(g, ['--json', 'src'], setup).json();
+    expect(j.files).toBe(2);
+    expect(j.pick.pick).toBe('none');
+    expect(j.pythonFiles).toBe(0);
+    expect(measure(g, ['src'], setup).out).toMatch(/^git-ignored files left out: 2$/m);
+    const only = measure(cruise({ 'src/scratch/x.ts': [] }), ['src'], setup);
+    expect(only.code).toBe(2);
+    expect(only.out).toContain('git-ignored');
+  });
+
+  // #13, 2
+  it('a circle closed only by a lazy import() is named as such and does not ask for a check', () => {
+    const g = lazy(cruise({ ...plain('src', 60), 'src/a.ts': ['src/b.ts'], 'src/b.ts': [] }), 'src/b.ts', 'src/a.ts');
+    const j = measure(g, ['--json', 'src']).json();
+    expect(j.fileCycles.withoutTypeOnly.count).toBe(1);
+    expect(j.fileCycles.atLoad.count).toBe(0);
+    expect(j.pick.pick).toBe('none');
+    expect(measure(g, ['src']).out).toMatch(/^ {2}src\/a\.ts, src\/b\.ts \(closed only by a lazy import\(\); harmless at start-up\)$/m);
+    const both = lazy(cruise({ ...plain('src', 60), 'src/a.ts': ['src/b.ts'], 'src/b.ts': ['src/a.ts'] }), 'src/b.ts', 'src/a.ts');
+    expect(measure(both, ['--json', 'src']).json().pick.pick).toBe('cycles');
+  });
+
+  // #14, 1
+  const features = (direct: Record<string, string[]>, more: Record<string, string[]> = {}) =>
+    cruise({
+      ...plain('src', 40),
+      ...Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].flatMap((x) => Array.from({ length: 10 }, (_, i) => [`src/${x}/m${i}.ts`, i === 0 ? ['src/f0.ts'] : []]))),
+      ...direct,
+      ...more,
+    });
+  it('a folder loop that only runs through the files directly in src/ does not ask for the layer gate', () => {
+    const g = features({ 'src/main.ts': ['src/a/m1.ts', 'src/b/m1.ts'] });
+    const j = measure(g, ['--json', 'src']).json();
+    expect(j.fileCycles.all.count).toBe(0);
+    expect(j.folderLoops).toHaveLength(1);
+    expect(j.folderLoops[0].throughRoot).toEqual({ folder: 'src', files: 41 });
+    expect(j.pick.pick).toBe('none');
+    expect(j.pick.reason).toContain('41 files directly in src');
+    expect(measure(g, ['src']).out).toMatch(/runs through the 41 files directly in src, counted as one folder/);
+  });
+  it('a loop between the feature folders themselves, or with another source folder, still does', () => {
+    const between = features({ 'src/main.ts': ['src/a/m1.ts'] }, { 'src/a/m2.ts': ['src/b/m2.ts'], 'src/b/m3.ts': ['src/a/m3.ts'] });
+    expect(measure(between, ['--json', 'src']).json().pick.pick).toBe('layers');
+    const across = cruise({ ...loopOf6({ 'lib/b/z.ts': [] }), 'app/page.ts': ['lib/a/x.ts'], 'lib/a/up.ts': ['app/page.ts'] });
+    const j = measure(across, ['--json', 'lib', 'app']).json();
+    expect(j.folderLoops[0].throughRoot).toBeUndefined();
+    expect(j.pick.pick).toBe('layers');
+  });
+  it('with a file circle as well, it asks for the circle check, not the layer gate', () => {
+    const g = features({ 'src/main.ts': ['src/a/m1.ts'] }, { 'src/c/m2.ts': ['src/c/m3.ts'], 'src/c/m3.ts': ['src/c/m2.ts'] });
+    expect(measure(g, ['--json', 'src']).json().pick.pick).toBe('cycles');
+  });
+
+  // #14, 2
+  it('a relative import of a file that is nowhere cannot close a circle, so there is still a pick', () => {
+    const g = cruise({ 'src/planner/page.js': ['unres:../../cleaner/x.js', 'unres:/static/y.js'], 'src/a.ts': [] });
+    const setup = write({ 'src/planner/page.js': 'x\n', 'src/a.ts': 'x\n' });
+    const j = measure(g, ['--json', 'src'], setup).json();
+    expect(j.unresolved.local.count).toBe(0);
+    expect(j.unresolved.nowhere).toEqual({ count: 2, examples: ['src/planner/page.js -> ../../cleaner/x.js', 'src/planner/page.js -> /static/y.js'] });
+    expect(j.pick.pick).toBe('none');
+    expect(measure(g, ['src'], setup).out).toMatch(/^imports of a file that is not there.*: 2$/m);
+  });
+  it.each([
+    ['an alias', '@/a', {}],
+    ['a file that is there', '../b/thing', { 'src/b/thing.ts': 'x\n' }],
+    ['a file with another ending', './thing.js', { 'src/a/thing.mts': 'x\n' }],
+    ['a folder with an index', '../b', { 'src/b/index.ts': 'x\n' }],
+    ['an unknown kind of file that is there', './query.gql', { 'src/a/query.gql': 'x\n' }],
+  ])('stays undecided when the import could be a measured file: %s', (_name, spec, extra) => {
+    const g = cruise({ 'src/a/x.ts': [`unres:${spec}`] });
+    expect(measure(g, ['--json', 'src'], write({ 'src/a/x.ts': 'x\n', ...extra })).json().pick.pick).toBe('undecided');
+  });
+
+  // #14, 3
+  it('Python: a loop closed only by an import inside a function is named as such and asks for no tool', () => {
+    const list = { 'app/__init__.py': '', 'app/features.py': 'from app.model import m\n', 'app/model.py': 'def f():\n    from app.features import x\n    return x\nm = 1\n' };
+    const j = measure(null, ['--json', 'app'], write(list)).json();
+    expect(j.folderLoops).toHaveLength(1);
+    expect(j.folderLoops[0].lazyOnly).toBe(true);
+    expect(j.pick.pick).toBe('none');
+    expect(j.pick.reason).toMatch(/inside a function/);
+    expect(measure(null, ['app'], write(list)).out).toMatch(/closed only by an import inside a function/);
+    const cls = { ...list, 'app/model.py': 'class A:\n    from app.features import x\nm = 1\n' }; // a class body runs at import time
+    expect(measure(null, ['--json', 'app'], write(cls)).json().pick.pick).toBe('import-linter');
+  });
+
+  // #17, 1 and #14, 4
+  it('leads with the last 100 commits, and says when a file is new there', () => {
+    const g = cruise({ 'src/old.ts': [], 'src/now.ts': [], 'src/moved.ts': [] });
+    const setup = (d: string) => {
+      const run = git(d);
+      run('init', '-q');
+      const commit = (list: Record<string, string>) => {
+        write(list)(d);
+        run('add', '-A');
+        run('commit', '-q', '-m', 'x');
+      };
+      commit({ 'src/old.ts': body(700), 'src/now.ts': body(600) });
+      for (let i = 0; i < 6; i++) commit({ 'src/old.ts': body(700 + i + 1) });
+      for (let i = 0; i < 95; i++) commit({ 'n.txt': `${i}` });
+      for (let i = 0; i < 4; i++) commit({ 'src/now.ts': body(600 + i + 1) });
+      commit({ 'src/moved.ts': body(550) });
+    };
+    const j = measure(g, ['--json', 'src'], setup).json().limits;
+    expect(j.recentCommits).toBe(100);
+    expect(j.largest.map((f: object) => f)).toEqual([
+      { file: 'src/old.ts', lines: 706, changes: 7, recent: 0 },
+      { file: 'src/now.ts', lines: 604, changes: 5, recent: 4 },
+      { file: 'src/moved.ts', lines: 550, changes: 1, recent: 1, isNew: true },
+    ]);
+    const out = measure(g, ['src'], setup).out;
+    expect(out).toMatch(/^ {2}src\/old\.ts: 706 lines, changed in 0 of the last 100 commits \(7 of the last 107\)$/m);
+    expect(out).toMatch(/^ {2}src\/moved\.ts: 550 lines, .*; new here, so changes from before a move are not counted$/m);
+    expect(out).toMatch(/^changed most often among them: src\/now\.ts \(4 of the last 100 commits\), src\/moved\.ts/m);
+  });
+
+  // #17, 2
+  it('says when there are several packages without a workspace', () => {
+    const g = cruise({ 'src/a.ts': [] });
+    const setup = write({ 'src/a.ts': 'x\n', 'package.json': '{ "name": "x" }', 'lib/esm/package.json': '{ "type": "module" }', 'servers/one/pyproject.toml': '', 'servers/two/pyproject.toml': '', 'node_modules/x/package.json': '{}' });
+    expect(measure(g, ['src'], setup).out).toMatch(/^3 packages and no workspace \(\., servers\/one, servers\/two\): measure each on its own/m);
+    expect(measure(g, ['src'], write({ 'src/a.ts': 'x\n', 'package.json': '{ "name": "x" }' })).out).not.toMatch(/no workspace \(/);
+  });
+
+  // #4: code that only its own tests keep alive
+  describe('files that only tests import', () => {
+    const dead = {
+      'src/main.ts': ['src/live.ts'],
+      'src/live.ts': [],
+      'src/live.test.ts': ['src/live.ts'],
+      'src/dead.ts': ['src/deeper.ts'],
+      'src/deeper.ts': ['src/live.ts'],
+      'src/dead.test.ts': ['src/dead.ts'],
+    };
+    const text = Object.fromEntries(Object.keys(dead).map((f) => [f, body(10)]));
+    it('are listed with the whole chain behind them', () => {
+      const g = cruise(dead);
+      const j = measure(g, ['--json', 'src'], write(text)).json();
+      expect(j.onlyTests).toEqual({ files: 2, lines: 20, list: [{ file: 'src/dead.ts', lines: 10 }, { file: 'src/deeper.ts', lines: 10 }], named: [] });
+      expect(measure(g, ['src'], write(text)).out).toMatch(/^imported only by tests: 2 files, 20 lines of code: src\/dead\.ts, src\/deeper\.ts; tests\.md/m);
+    });
+    it('a file nobody imports is a start, not dead; two that only import each other are not listed', () => {
+      const g = cruise({ 'src/main.ts': [], 'src/a.ts': ['src/b.ts'], 'src/b.ts': ['src/a.ts'] });
+      expect(measure(g, ['--json', 'src'], write({})).json().onlyTests.files).toBe(0);
+    });
+    it('something that is started by its name is not dead: a page, a script, a file named in package.json', () => {
+      const names = ['src/app/x/page.tsx', 'src/pages/about.tsx', 'src/run.ts', 'src/cli.ts', 'src/helper.ts'];
+      const g = cruise({ ...Object.fromEntries(names.map((n) => [n, []])), 'src/t.test.ts': names });
+      const setup = write({ ...Object.fromEntries(names.map((n) => [n, 'x\n'])), 'src/cli.ts': '#!/usr/bin/env node\nx\n', 'package.json': '{ "scripts": { "go": "tsx src/run.ts" } }' });
+      expect(measure(g, ['--json', 'src'], setup).json().onlyTests.list).toEqual([{ file: 'src/helper.ts', lines: 1 }]);
+    });
+    it('helpers in a tests folder count as tests', () => {
+      const g = cruise({ 'src/dead.ts': [], 'tests/helper.ts': ['src/dead.ts'], 'tests/a.test.ts': ['tests/helper.ts'] });
+      expect(measure(g, ['--json', 'src', 'tests'], write({ 'src/dead.ts': 'x\n', 'tests/helper.ts': 'x\n' })).json().onlyTests.list.map((f: { file: string }) => f.file)).toEqual(['src/dead.ts']);
+    });
+    it('one that is named elsewhere in the repo is kept apart, with the place; test helpers are not listed', () => {
+      const g = cruise({ 'src/dead.ts': [], 'src/worker.ts': ['src/part.ts'], 'src/part.ts': [], 'src/fake-cli.ts': [], 'src/testing/kit.ts': [], 'src/t.test.ts': ['src/dead.ts', 'src/worker.ts', 'src/fake-cli.ts', 'src/testing/kit.ts'] });
+      const setup = (d: string) => {
+        write({ 'src/dead.ts': 'x\n', 'src/worker.ts': 'x\n', 'src/part.ts': 'x\n', 'src/deadline.ts': 'x\n', 'other/start.sh': 'node src/worker.js && node src/deadline.js\n', 'src/t.test.ts': "import './dead';\n", 'CHANGELOG.md': 'src/dead.ts was added\n' })(d);
+        git(d)('init', '-q');
+        git(d)('add', '-A');
+      };
+      const j = measure(g, ['--json', 'src'], setup).json();
+      expect(j.onlyTests).toEqual({ files: 1, lines: 1, list: [{ file: 'src/dead.ts', lines: 1 }], named: [{ file: 'src/worker.ts', lines: 1, namedIn: 'other/start.sh' }] });
+      expect(measure(g, ['src'], setup).out).toMatch(/^imported only by tests: 1 file, .*src\/dead\.ts.*; 1 more is named elsewhere in the repo, so probably used \(src\/worker\.ts in other\/start\.sh\)/m);
+    });
+    it('works for Python', () => {
+      const list = { 'app/__init__.py': '', 'app/main.py': 'from app import live\n', 'app/live.py': '', 'app/dead.py': 'x = 1\n', 'app/tool.py': 'x = 1\nif __name__ == "__main__":\n    print(x)\n', 'tests/test_a.py': 'from app import dead, live, tool\n' };
+      expect(measure(null, ['--json', 'app', 'tests'], write(list)).json().onlyTests.list).toEqual([{ file: 'app/dead.py', lines: 1 }]);
+    });
   });
 });

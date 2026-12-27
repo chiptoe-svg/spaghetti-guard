@@ -1,23 +1,13 @@
 # Roadmap
 
-## Direction (2026-12-25)
+## Direction (2026-12-27)
 
-**Measure, then split, then guard if it is still needed. The owner chooses how firm.**
+**A check you run now and then. Hooks are an extra, for clear-cut rules that seldom fire.**
 
-- **v1.9 finds and splits long files.** The trials' most useful result was naming the few files that take nearly all the growth, and the skill had no guide for splitting them.
-- **v1.10 adds a level per rule** (`limits.md`). The first version blocked every bit of growth and would have refused 54% of commits in one app and 69% in another, so no repo kept it. That says nothing about the version with levels, which nobody has tried yet.
-- **Judgment calls warn by default:** file size, function size, growth. Clear-cut rules block: import loops, layers, package boundaries.
-- **No new checks until the trial is done.** Copy detection and dead code, when they come, start as reports.
-
-## What the v1.10 trial has to answer
-
-| Question | Measured by | What follows |
-|---|---|---|
-| Do agents act on warnings? | `limits.mjs --log` | Mostly yes: release `balanced` as the default. Mostly no: size blocks, or goes |
-| Does splitting first solve most of it? | the forecast before and after the split | If growth stops being a problem, the guard is an optional extra |
-| Is anything blocked wrongly? | notes on each block | Any wrong block on a boundary is a reason to rethink its default |
-
-An outside review of the direction (2026-12-25) argued for holding the guard back until these are answered. That is what the trial does. The owner decided to release it as an option in the meantime (v1.10), marked as in trial.
+- **What the trials showed** (#1, #6, #12 to #15, #17): every repo got something from the measuring step and the splitting guide, and none was a good subject for a guard that warns about size. The first repo still uses the import gate, which fits it.
+- **So the work goes into the check:** right advice first (v1.11), then a comparison with the last run.
+- **The guard (`limits.md`) stays as it is.** Fixes, yes; new features only when a repo that uses it needs one. Size limits are out of its sample settings.
+- **What we do not know:** nobody has worked with v1.10's warnings, so whether agents act on them is open. All trial repos belong to one owner, and the reports were written by Claude sessions.
 
 ## The seven suggestions of issue #4
 
@@ -25,15 +15,15 @@ An outside review of the direction (2026-12-25) argued for holding the guard bac
 
 | # | Item | State |
 |---|---|---|
-| 1 | Size limits | v1.10 (optional, in trial), warn by default |
-| 2 | Package boundaries | v1.10 (optional, in trial), block by default |
-| 6 | "Where things go" section for agents | v1.10 (optional, in trial) |
-| 7 | Trend report | after the trial |
+| 1 | Size limits | v1.10, optional, off in the sample settings since v1.11 |
+| 2 | Package boundaries | v1.10, optional, block by default |
+| 6 | "Where things go" section for agents | v1.10, optional |
+| 7 | Trend report | next: compare a run with an earlier one |
 | 3 | Copy detection | later, as a report |
-| 4 | Dead code | later, as a report |
+| 4 | Dead code | v1.11 for files only tests import; the rest later, as a report |
 | 5 | Restructuring plan for flat repos | its own project |
 
-Python (#5): the measuring step reads it since v1.9.1, and the limits do in v1.10, so that Python repos can take part in the trial.
+Python (#5): the measuring step reads it since v1.9.1, the limits since v1.10.
 
 Also waiting: a warn level for the layer gate, if someone needs it.
 
@@ -81,6 +71,7 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 - **Pros:** removes abandoned attempts, which mislead agents as well as people. knip 6.58 has a suppressions file with prune and check options (seen in its help, not tested).
 - **Cons:** the first report can be huge, and deleting is riskier than moving.
 - **Challenges:** false alarms. Unconfigured, it called 387 files and 259 exports in NanoClaw unused. We have not checked how many really are; the repo loads files in ways knip has to be told about. Each repo needs setup before the numbers mean anything.
+- **Done (v1.11):** `measure.mjs` lists files that only tests import, with the chain behind them. On NanoClaw the import graph alone named 12, and nearly all were in use: helpers for tests, or used from a folder that was not measured. It now also searches the repo for the name; on NanoClaw and docling 3 were left, all three unused by anything but their tests.
 - **First step:** a report the owner reads. Block commits only on a repo where the report has been clean for a while.
 
 ## 7. Trend report (next)
@@ -90,7 +81,7 @@ One command that prints the counts over time from the lists' git history.
 - **Pros:** shows whether cleanup is moving. Reads what is already committed, changes nothing, so it is low risk.
 - **Cons:** helps the owner, not the code.
 - **Challenges:** a changed limit makes a jump that is not progress or decay, so setting changes must be marked. History before a list existed cannot be shown.
-- **First step:** wait until the v1.9 list format has survived the trial.
+- **First step:** let `measure.mjs` read the `--json` of an earlier run and print what changed: long and busy files, loops, files only tests use. Nothing installed in the repo, and it never blocks (#15).
 
 ## 5. Restructuring plan for flat repos (its own project)
 

@@ -157,25 +157,27 @@ class Modules:
 
 
 def imports(tree):
-    """(node, only for type checking) for every import, wherever it stands."""
-    todo = [(tree, False)]
+    """(node, only for type checking, inside a function) for every import, wherever it stands."""
+    todo = [(tree, False, False)]
     while todo:
-        node, typing = todo.pop()
+        node, typing, lazy = todo.pop()
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            yield node, typing
+            yield node, typing, lazy
             continue
         guard = set()
         if isinstance(node, ast.If) and getattr(node.test, "id", getattr(node.test, "attr", None)) == "TYPE_CHECKING":
             guard = {id(child) for child in node.body}
-        todo.extend((child, typing or id(child) in guard) for child in ast.iter_child_nodes(node))
+        lazy = lazy or isinstance(node, DEF)  # runs when it is called, not when the file loads
+        todo.extend((child, typing or id(child) in guard, lazy) for child in ast.iter_child_nodes(node))
 
 
 def dependencies(file, tree, modules):
     out = []
+    lazy = False  # the import at hand stands inside a function
 
     def add(target, spec, typing):
         kinds = ["local", "import"] + (["type-only"] if typing else [])
-        out.append({"module": spec, "resolved": target, "dependencyTypes": kinds})
+        out.append({"module": spec, "resolved": target, "dependencyTypes": kinds, **({"dynamic": True} if lazy else {})})
 
     def missing(spec, typing):
         """A local file that is not among those given: ignored, compiled, or made at build time."""
@@ -201,7 +203,8 @@ def dependencies(file, tree, modules):
         else:
             out.append({"module": spec, "resolved": spec, "dependencyTypes": ["npm", "import"] + (["type-only"] if typing else [])})
 
-    for node, typing in imports(tree):
+    for node, typing, inside_function in imports(tree):
+        lazy = inside_function
         if isinstance(node, ast.Import):
             for alias in node.names:
                 absolute(alias.name.split("."), [], typing)
@@ -233,7 +236,7 @@ ENVIRONMENT = {"environ", "environb", "getenv", "getenvb"}
 def uses(tree):
     """(absolute imports as {"names", "line"}, lines that read the environment). Relative imports are the repo's own code."""
     found, env, os_names = [], [], set()
-    for node, typing in imports(tree):
+    for node, typing, _ in imports(tree):
         if typing:
             continue
         if isinstance(node, ast.Import):

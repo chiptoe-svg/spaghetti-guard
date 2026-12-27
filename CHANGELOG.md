@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.11 (unreleased)
+
+**A check you run now and then.** The trial of the guard (#12) found no repo that suited it, while every repo got something from the measuring step and the splitting guide. `SKILL.md` and the README now lead with those; hooks are an extra.
+
+The measuring step gives better advice (#13, #14, #17):
+- **A folder loop that only runs through the files directly in a source folder** no longer picks the layer gate. A repo that had sorted its code into folders was told to install the heaviest gate for it.
+- **Loops closed only by a lazy `import()`,** or in Python by an import inside a function, are marked harmless and ask for no tool.
+- **A relative import with no file behind it** (a browser URL, a file made at build time) no longer makes the pick `undecided`.
+- **How often a long file changed** is counted over the last 100 commits first, then the last 500, and a file that is new there is marked: its history before a move is not counted.
+- **git-ignored files** are left out, and several packages without a workspace are named.
+- **New: files that only tests import** (#4), with the chain behind them. Files named elsewhere in the repo are kept apart as probably used.
+
+The rest:
+- **New: `tests.md`,** how to audit a test suite.
+- `limits.config.json`: only a database boundary; no size limits and no network or environment example. `limits.md` says when size is worth it, and covers existing hooks and files that import a driver only for its errors. Nothing changes for a repo that has its settings already.
+- `SKILL.md`: freezing today's violations of one ESLint rule with `--suppress-rule`. `splitting.md`: `'use client'` and `'use server'`.
+- `--json`: new `onlyTests`, `gitIgnored`, `packages`, `unresolved.nowhere`, `fileCycles.atLoad`, and `recent` per file.
+
 ## v1.10.1 (2026-12-27)
 
 - `limits-gate.sh`: a commit that is on a remote already could be refused when it was pushed again under another branch name (`git push origin develop:release-1`, with `main` behind). It now passes: what is on any remote counts as published. **If you use the limits, copy `hooks/limits-gate.sh` again.** An older lookup of the main branch, which no longer decided anything, is gone.

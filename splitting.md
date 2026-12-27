@@ -4,7 +4,7 @@ For files `measure.mjs` lists as long. The commands are for TypeScript and JavaS
 
 ## 1. Pick the file
 
-- **Take the long file that changes most often.** `measure.mjs` prints both numbers, and names the busiest long files. A long file nobody touches costs little; leave it.
+- **Take the long file that changes most often now.** `measure.mjs` prints both numbers, and names the busiest long files, by the last 100 commits. A file it calls **new here** has lost its history: code moved out of a busy file starts again at 1, so look at the file it came from. A long file nobody touches costs little; leave it.
 - **Leave it alone** when it is long but simple: a table of data, a list of routes, generated code, one page template. Say so in the agent instructions, so nobody "fixes" it later.
 - One file at a time, on its own branch, with no feature work mixed in. Ask the owner first if other sessions have open work in it: a split conflicts with everything.
 
@@ -36,7 +36,7 @@ Show the owner the groups with a name for each, and the order. A good name says 
 
 One group per commit:
 
-1. Create the new file and move the code **unchanged**: same names, same comments, same order. Add only imports and `export`.
+1. Create the new file and move the code **unchanged**: same names, same comments, same order. Add only imports and `export`. **If the old file starts with a directive** (`'use client'`, `'use server'` in Next.js), decide whether the new one needs it: without `'use server'`, a moved function is no longer a server action, so there it almost always does.
 2. **The new file must not import the old one, not even a type.** If it needs something from there, that thing belongs in the new file, in a third one, or in a parameter. Otherwise you have made a circle. Settings types are the usual trap: instead of importing the old file's `Config`, name the two or three fields the code reads.
 3. Callers elsewhere keep working: in the old file, re-export what it used to export (`export { x } from './new-file.js'`). That line does not make `x` usable inside the old file; where it is still used there, import it too. Do not re-export things that were private.
 4. Tests that mock or import the old path: a mock must point at the file where the code now lives. Never change what a test expects.

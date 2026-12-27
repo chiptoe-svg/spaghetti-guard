@@ -1,6 +1,6 @@
 # spaghetti-guard — working rules for Claude Code sessions
 
-This repo is a Claude Code skill: `SKILL.md`, `splitting.md`, `cleanup.md`, `layers.md`, `limits.md`, `README.md`, `CHANGELOG.md`, and the working implementation in `reference/` (dependency-cruiser checker, git hooks, measure script, tests). Read `docs/MAINTAINING.md` first: history, decisions already made, known limits and the backlog. A local-only `HANDOFF.md` may also exist on the owner's machine with private details.
+This repo is a Claude Code skill: `SKILL.md`, `splitting.md`, `tests.md`, `cleanup.md`, `layers.md`, `limits.md`, `README.md`, `CHANGELOG.md`, and the working implementation in `reference/` (dependency-cruiser checker, git hooks, measure script, tests). Read `docs/MAINTAINING.md` first: history, decisions already made, known limits and the backlog. A local-only `HANDOFF.md` may also exist on the owner's machine with private details.
 
 ## Two copies, one rule
 
@@ -19,6 +19,6 @@ This repo is a Claude Code skill: `SKILL.md`, `splitting.md`, `cleanup.md`, `lay
 ## Standing rules
 
 - Commits use the GitHub no-reply address (`git config user.email` is set to it in this clone). Never commit a personal email, a local path, a key or a person's name; the repo is public.
-- Keep layers.md honest about what the gate does not stop. "Measure, then pick" comes first: the full gate is overhead in most repos.
+- Keep layers.md honest about what the gate does not stop. "Measure, then pick" comes first: this is a check to run now and then, and the full gate is overhead in most repos.
 - Thresholds and claims in the docs must come from something that was run, not from memory; say when something is unverified.
 - Use the stock tools (dependency-cruiser, import-linter, ESLint) as they are; build only the protection around them that they lack.

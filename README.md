@@ -1,6 +1,10 @@
 # spaghetti-guard
 
-A Claude Code skill for codebases that have turned into spaghetti, written with AI agents or not. It measures the mess, helps you clean it up in small safe steps, and, where it pays off, installs a check that keeps it from coming back. It is just as ready to say "install nothing".
+A Claude Code skill for codebases that have turned into spaghetti, written with AI agents or not. **It is a check you run now and then, not a gate you install.** It measures the mess, names the one or two files or loops that cost you most, and guides cleaning them up in small safe steps.
+
+- **Run it** before a large feature, or once a month: ask Claude to "check this repo with spaghetti-guard".
+- **It reports and proposes.** Nothing is changed or installed without your yes, and "nothing needed" is a common answer.
+- **Hooks are an extra**, for clear-cut rules that seldom fire. In the trials the check and the splitting guide did the good; most repos needed no hook.
 
 ## Two kinds of spaghetti
 
@@ -31,7 +35,11 @@ In many AI-written apps the mess is not the imports. It is a few files that only
 
 `splitting.md` is the step-by-step guide: map the file, find the groups that belong together, move them out one at a time without changing what the program does, and know when to stop. It was tried on one real 1,724-line file: seven small steps, no test edited, and it went from 1,141 to 764 lines of code.
 
-## What the full guard does (spaghetti between files)
+## Tests that only pile up
+
+Agents add tests with almost every change, and nothing pushes them to remove any. `tests.md` is a guide for an audit: where the time goes, code that only its own tests keep alive, tests that cannot fail, and, by breaking the code on purpose, faults that no test notices. In the first two audits few tests were useless; the bigger finds were slow setup, dead code and missing tests.
+
+## An extra: what the full guard does (spaghetti between files)
 
 1. **Puts the code in floors, like a building.** For example: 0 basic types and rules, 1 database, 2 outside services, 3 features, 4 screens. Code may use its own floor or the floors below, never a floor above. Separate areas also may not depend on each other in a circle, where A needs B and B needs A. You decide the floors once, in one table.
 2. **Puts a guard at the door.** A check runs on every commit, merge and push. It refuses a change that adds an upward import or a circle, names the import, and says how to fix it: move the shared code down a floor, or pass the dependency in from above. The check catches imports that try to route around it, through test files, folders it doesn't scan, or paths it can't resolve. It also catches renames, and edits left behind by other sessions.
@@ -107,7 +115,8 @@ Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruis
 - `SKILL.md`: the measuring step, what to pick, and what to do when a commit is blocked.
 - `splitting.md`: how to break up a file that has grown too long.
 - `layers.md`: the full guard: what it stops and doesn't, and how to set it up.
-- `limits.md`: an optional, lighter guard, in trial: file and function size, and packages that only one folder may import, for TypeScript, JavaScript and Python. Each rule blocks or only warns, as you choose.
+- `tests.md`: how to audit a test suite: slow, useless and missing tests.
+- `limits.md`: an optional, lighter guard: packages that only one folder may import, for TypeScript, JavaScript and Python. Size limits can be added. Each rule blocks or only warns, as you choose.
 - `cleanup.md`: how to remove the existing exceptions safely, cheapest first.
 - `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push), a layer graph generator (`pnpm lint:deps --graph`), the table-free measure script for Step 0 (`measure.mjs`, with `measure_python.py` for Python) and its tests.
 

@@ -1,11 +1,13 @@
-# Limits: file size, function size, package boundaries
+# Limits: package boundaries, and size if you ask for it
 
-**Optional, and in trial (#12).** The checks are tested; whether agents act on the warnings, and so whether `balanced` is the right default, is not known yet. Split the worst file first ([splitting.md](splitting.md)); a size check is hard to live with before that.
+**An extra, not a next step.** Use it when there is one clear-cut rule the owner wants held on every commit, usually "only this folder talks to the database". With only that rule and a linter in place, "One rule" in [SKILL.md](SKILL.md) is lighter; take this when the list of today's violations must not grow, or the repo has both JavaScript and Python.
 
-For TypeScript, JavaScript and Python. Needs no layer table, works on a flat repo, and stacks with any pick above, **none** included. It fits when `measure.mjs` reports long files that change often, or a database package used in several places.
+**Leave size out unless the owner asks for it.** Size is better read from `measure.mjs` now and then: on every commit it fired on a third to a half of all changes until the big files were split, and after that there was little left to guard. A trial of the warnings found no repo that suited it (#12), so whether agents act on them is not known.
+
+For TypeScript, JavaScript and Python. Needs no layer table, works on a flat repo, and stacks with any pick above, **none** included. It fits when `measure.mjs` reports a database package used in several places.
 
 - **Boundaries:** only the named folders may import a package, use a global such as `fetch`, or read `process.env` (`os.environ` in Python).
-- **Size:** files and functions over a limit, and listed ones that keep growing. Blank lines, comments and docstrings do not count, nor, for functions, lines that hold only template text or the inside of a long string.
+- **Size, off in the sample settings:** files and functions over a limit, and listed ones that keep growing. Blank lines, comments and docstrings do not count, nor, for functions, lines that hold only template text or the inside of a long string.
 - **A "where things go" section** in CLAUDE.md, written from the same settings, so an agent knows the rules before it writes.
 
 ESLint's stock rules detect, and Python's own parser for Python files; `limits.mjs` keeps the list of what is there today. The repo's own ESLint config is neither read nor changed.
@@ -27,15 +29,15 @@ Boundaries are clear-cut and fired seldom in the trials, so they block. Size is 
 1. **Agree on the settings with the owner.** Copy `reference/limits.config.json` to the repo root and edit it:
    - `languages`: `js` (TypeScript too), `python` or both. Name only what the repo has: one stray `.js` file in a Python repo would ask for ESLint. Left out, it means `js` only.
    - `folders`: where the code is (`.` for the whole repo). `ignore`: generated or vendored code, by path.
-   - `boundaries`: delete the examples and keep what is true here. **Start with one**, usually the database. Each needs `name`, `only` (folders or files) and at least one of `packages`, `globals`, `env: true`. `why` ends up in the message. For Python, `packages` takes the name in the `import` line (`psycopg2`, `google.cloud.storage`), not the one pip uses, and `globals` does nothing: name `requests` or `httpx` instead. `env: true` was too noisy in the first trial app.
-   - `maxFileLines`, `maxFunctionLines`: 500 and 100 are judgment, not measured optima. Leave one out to switch it off. `noFunctionLimit`: files where long functions are normal, such as route lists.
+   - `boundaries`: the sample has one, the database. Make it true here, and **keep it to one** at first. Each needs `name`, `only` (folders or files) and at least one of `packages`, `globals`, `env: true`. `why` ends up in the message. For Python, `packages` takes the name in the `import` line (`psycopg2`, `google.cloud.storage`), not the one pip uses, and `globals` does nothing: name `requests` or `httpx` instead. `env: true` was too noisy in the first trial app. `only` takes files as well as folders: a file that imports the driver just to recognize its errors belongs there (`"only": ["src/db", "src/retry.ts"]`), or it will be the first wrong block.
+   - `maxFileLines`, `maxFunctionLines`: not in the sample; each is off when left out. 500 and 100 are judgment, not measured optima. Split the worst file first ([splitting.md](splitting.md)). `noFunctionLimit`: files where long functions are normal, such as route lists.
    - `growthAllowance`: how far a listed file or function may stand above its listed number before it counts as growth. The number never rises, so this is spent once.
    - `places`: one line per folder on what belongs there.
 2. **Copy** `reference/limits.mjs` and `reference/measure_python.py` to `scripts/arch/` and `reference/hooks/limits-gate.sh` to the hook folder (`chmod +x`). Add `eslint` (9 or later) and `typescript-eslint` as devDependencies if the repo lacks them; with pnpm, add `typescript-eslint` even when a shared config such as `eslint-config-next` brings it in, because pnpm does not make it reachable. A repo with only Python needs neither: it needs `node` and Python 3.8 or later. The repo's `.venv` or `venv` is tried first, then `python3`; a file one of them cannot read goes to the next. Add `scripts/arch/` to the repo's own ESLint (or Ruff) ignores: it is a copy, not the repo's code.
 3. **Forecast, then choose:** `node scripts/arch/limits.mjs --replay` runs the last 100 changes on the main line through the rules and prints how often each would have fired and what each preset would have refused. It needs only the settings, and takes a minute or so. Show the owner. A rule that fires often should warn. A rule that never fired is harmless to block, but nothing in this repo shows it is needed. With fewer than 50 changes it does not judge.
 4. **Create the list:** `node scripts/arch/limits.mjs --update --init`. If nearly everything is listed, the settings are wrong: change them and run it again (allowed until the list is committed).
 5. **Write the section:** `node scripts/arch/limits.mjs --guide` (or `--guide AGENTS.md`).
-6. **Call it from the hooks,** right after the `#!` line and before anything that can `exit 0`:
+6. **Call it from the hooks,** right after the `#!` line and before anything that can `exit 0` (a hook that does nothing unless it is on a certain branch, say). If `core.hooksPath` is set already, that folder is the place:
    - `pre-commit` and `pre-merge-commit`: `"$(dirname "$0")/limits-gate.sh" commit || exit 1`
    - `pre-push`, which has to hand git's input on to whatever follows:
 

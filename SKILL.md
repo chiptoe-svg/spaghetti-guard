@@ -1,19 +1,20 @@
 ---
 name: spaghetti-guard
-description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code: its import graph is tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when a file or function has grown too long and needs splitting, when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
+description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code: its import graph is tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when a file or function has grown too long and needs splitting, when a test suite has grown slow or full of tests that may not be needed, when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
 ---
 
 # Spaghetti guard
 
-Two kinds of mess build up in fast-written code: imports that run in every direction, and files that only ever get longer. **Measure first, then do the least that helps.** For some repos that is nothing.
+Two kinds of mess build up in fast-written code: imports that run in every direction, and files that only ever get longer. **This is a check you run now and then, not something you install.** Measure, split the long file that keeps changing, break the loops that matter, and measure again in a month or before a large feature. **Most repos need no hook.** Hooks are an extra for clear-cut rules that seldom fire, such as "only this folder talks to the database"; do not install one because it is there.
 
 | Job | Where |
 |---|---|
-| Decide what, if anything, to do | this file, "Step 0: measure, then pick" |
+| Decide what, if anything, to do (start here, and come back to it) | this file, "Step 0: measure, then pick" |
 | Break up a file or function that has grown too long | [splitting.md](splitting.md) |
 | Untangle existing import loops and upward imports | [cleanup.md](cleanup.md) |
-| Set up the full layer gate, if that was the pick | [layers.md](layers.md) |
-| Warn about long files, or keep a package in one folder, on every commit; JS, TS and Python (in trial) | [limits.md](limits.md) |
+| Find slow, useless and missing tests, and code only tests use | [tests.md](tests.md) |
+| Extra: the full layer gate, if that was the pick and the owner wants it | [layers.md](layers.md) |
+| Extra: keep a package in one folder on every commit; JS, TS and Python | [limits.md](limits.md) |
 | Write code in a repo that has the gate, or get unblocked | this file, "When the check blocks you" |
 
 Fixing comes before guarding: a check keeps a clean repo clean, but it does not clean one.
@@ -28,18 +29,19 @@ Before installing anything, measure the repo and pick one of the outcomes below.
 node ~/.claude/skills/spaghetti-guard/reference/measure.mjs <source folders>        # e.g. src, or app lib components
 ```
 
-It reads Python too, with the machine's `python3` (3.8 or later): files are parsed, never run. Give the folder of each package, and the scripts folder if there is one. A repo with both languages gets a part for each.
+It reads Python too, with the machine's `python3` (3.8 or later): files are parsed, never run. Give the package's own folder, and the scripts folder if there is one. **Several packages without a workspace** (a main app and two small servers, say): measure each on its own; the report names them. A repo with both languages gets a part for each.
 
-Options: `--ts-config <file>` for the tsconfig that holds path aliases (needed when the aliases are not in `tsconfig.json`, as in a stock Vite layout); `--with-tests` to count test files (left out by default, like the gate); `--ignore <path>` to leave out fixtures, generated or vendored code (repeatable); `--json` for machine-readable output. It reports files and top-level folders, file-level circles with and without type-only imports, loops between top-level folders (with each edge's import and type-only counts), unresolved local imports, and **a pick from the table below with the row's reason**. It also lists the longest files and functions, how often each of those files changed in the last 500 commits, and how far database packages are spread, and sums that up in an `also:` line. Exit 2 means it could not measure (no folders, no code file it can read, dependency-cruiser or `python3` missing); read the message.
+Options: `--ts-config <file>` for the tsconfig that holds path aliases (needed when the aliases are not in `tsconfig.json`, as in a stock Vite layout); `--with-tests` to count test files (left out by default, like the gate); git-ignored files are always left out; `--ignore <path>` to leave out fixtures, generated or vendored code (repeatable); `--json` for machine-readable output. It reports files and top-level folders, file-level circles with and without type-only imports, loops between top-level folders (with each edge's import and type-only counts), unresolved local imports, and **a pick from the table below with the row's reason**. It also lists the longest files and functions, how often each of those files changed in the last 100 commits (and the last 500), files that only tests import, and how far database packages are spread, and sums that up in an `also:` line. Exit 2 means it could not measure (no folders, no code file it can read, dependency-cruiser or `python3` missing); read the message.
 
 The `also:` line comes on top of the pick, **none** included:
-- **long files:** offer to split the one that changes most often, with [splitting.md](splitting.md). Do not start without the owner's yes.
+- **long files:** offer to split the one that changes most often, with [splitting.md](splitting.md). Go by the last 100 commits: a file that was busy a year ago can wait. A file marked **new here** may have been moved in from a busy one. Do not start without the owner's yes.
 - **database access** in several places: "One rule" below can keep it in one.
 - **nothing pressing:** only long functions. Read them; a list of routes or a page template is fine as it is.
 
 Read its output with three cautions:
 - **`pick: undecided`** means do not install anything yet: either local imports did not resolve (pass `--ts-config` or fix the paths and measure again), or no row fits and the owner must name the upward imports worth stopping.
 - **Its folder loops are a pre-table estimate.** It groups by the first folder under each source folder; a gate with a layer table that splits folders (`lib/ai/agent` apart from `lib/ai`) will find fewer or different loops. Use it to choose a pick and to see where the tangle is, not as the gate's count.
+- **Loops it calls harmless** are closed only by a lazy `import()`, or in Python by an import inside a function: everything is loaded before that line runs. They do not count toward the pick. The same goes for a folder loop that only runs through the files directly in a source folder.
 - It cannot judge the process-boundary rows, whether Python has layers worth naming, or whether one named boundary is the real need; it says so in its last line.
 
 **Pick:** go down the table and **take the first row that fits**. The thresholds are judgment, not measured; when the owner is not available, make the pick, write down why, and install nothing heavier than **cycles** (or **Python: import-linter**) until they confirm.
@@ -53,7 +55,10 @@ Read its output with three cautions:
 | Under about 50 files, no circular imports, no folder loops | **none**, or **one rule** if there is one boundary worth naming |
 | One boundary that must hold ("core never imports ui") | **one rule** |
 | Mostly one flat folder (most code files directly in it), or under about 5 folders that hold code | **cycles** if any file-level circle exists, otherwise **none** |
+| The only folder loop runs through the files directly in a source folder, counted as one folder | **cycles** if any file-level circle exists, otherwise **none** |
 | 5 or more code folders with a folder loop or upward imports | **layers** (the full gate, [layers.md](layers.md)) |
+
+**A pick other than none is an offer, not a to-do.** Cleaning up first ([cleanup.md](cleanup.md)) is often enough: in one trial repo, file loops went from 2 to 0 with no check installed. Install the check when the owner wants to be held to it.
 
 Before grandfathering anything in **cycles** or **Python**, show the owner the circles: a circle where one side is only `import type` is often fixed in one move (put the shared type in its own file), which is cheaper than listing it.
 
@@ -85,6 +90,10 @@ const db = {
 ```
 
 Check whether the repo's config already sets this rule, and merge with it. It does not see `require()` or `import()`.
+
+**When the rule already has violations,** ESLint (9.24 or later) can freeze them: `npx eslint src --suppress-rule no-restricted-imports` lists today's in `eslint-suppressions.json` and touches no other rule's entries. A new import, and a second one in a listed file, then fail (tried with 10.17). For imports, counting violations is what you want; for file length it is not.
+
+**Expect one honest exception:** a file that imports the driver only to recognize its errors (to retry a lost connection, say). Name that file next to the folder instead of forcing a wrapper.
 
 The folder rule in dependency-cruiser is one `forbidden` entry with `from: { path: '^src/core' }, to: { path: '^src/ui' }`.
 
