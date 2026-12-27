@@ -48,7 +48,9 @@ case "$1" in
       # on a remote. limits.mjs keeps the newest of a line, so a main branch that lags behind does not count.
       set --
       case "$remote_sha" in *[!0]*) git merge-base "$remote_sha" "$commit" >/dev/null 2>&1 </dev/null && set -- --base "$remote_sha" ;; esac
-      if [ -z "$(git rev-list -n 1 "$commit" --not --remotes 2>/dev/null </dev/null)" ]; then
+      fresh=$(git rev-list -n 1 "$commit" --not --remotes 2>&1 </dev/null) ||
+        stop 'Limits check could not run: git cannot read the remote branches of this clone' "$fresh"
+      if [ -z "$fresh" ]; then
         set -- "$@" --base "$commit" # all of it is on a remote already, under another name
       fi
       for sha in $(git rev-list --boundary "$commit" --not --remotes 2>/dev/null </dev/null | sed -n 's/^-//p' | head -n 100); do

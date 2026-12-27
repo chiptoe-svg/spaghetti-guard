@@ -140,7 +140,6 @@ describe.runIf(HERE)('a commit is blocked when', () => {
     ['process.env is destructured', 'src/x.ts', 'export const { env } = process;\n', 'boundary settings'],
     ['import.meta.env is read', 'src/x.ts', 'export const p = import.meta.env.P;\n', 'boundary settings'],
     ['env is imported from node:process', 'src/x.ts', "import { env } from 'node:process';\nexport const p = env.P;\n", 'boundary settings'],
-    ['a file cannot be parsed', 'src/x.ts', 'export const = ;\n', 'cannot read src/x.ts:1'],
   ] as const;
   const c = together(cases);
   it.each(cases.map((x, i) => [x[0], i] as const))('%s', (_name, i) => {
@@ -150,6 +149,13 @@ describe.runIf(HERE)('a commit is blocked when', () => {
     expect(c.all.code).not.toBe(0);
   });
 
+  it('a file cannot be parsed, with nothing else wrong in the commit', () => {
+    const r = repo();
+    r.put('src/x.ts', 'export const = ;\n');
+    const c = r.commit();
+    expect(c.out).toContain('cannot read src/x.ts:1');
+    expect(c.code).not.toBe(0);
+  });
   it('a listed function grows, but not when it is renamed or shrinks', () => {
     const r = repo(CONFIG, { 'src/f.ts': fn('long', 12) });
     r.put('src/f.ts', fn('renamed', 12));
@@ -433,6 +439,21 @@ describe.runIf(HERE)('the ways around it that the v1.9 reviews found', () => {
     expect(r.commit().code).toBe(0);
     const p = r.git('push', '-q', how === 'by URL' ? bare : 'origin', 'feat');
     expect(p.code, p.out).toBe(0);
+  });
+  it('a damaged remote branch stops the push instead of switching the comparison off', () => {
+    const r = repo();
+    const bare = temp();
+    r.run('git', ['init', '-q', '--bare', bare]);
+    r.git('remote', 'add', 'origin', bare);
+    r.git('push', '-q', 'origin', 'main');
+    r.put('src/n.ts', "import 'pg';\n");
+    r.put(LIST, JSON.stringify({ ...r.list(), 'src/n.ts': { boundaries: { database: 1 } } }));
+    r.git('add', '-A');
+    r.git('commit', '-q', '--no-verify', '-m', 'grown by hand');
+    r.put('.git/refs/remotes/foo/bar', '');
+    const p = r.git('push', '-q', 'origin', 'main:other');
+    expect(p.out).toContain('cannot read the remote branches');
+    expect(p.code).not.toBe(0);
   });
   it('a commit that is on the remote already may go out under another branch name', () => {
     const r = repo({ ...CONFIG, boundaries: [] });

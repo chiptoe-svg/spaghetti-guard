@@ -1,8 +1,8 @@
 # Changelog
 
-## v1.10.1 (unreleased)
+## v1.10.1 (2026-12-27)
 
-- `limits-gate.sh`: a commit that is on the remote already could be refused when it was pushed again under another branch name (`git push origin develop:release-1`, with `main` behind). It is now compared with what is on the remote, not with `main`. **If you use the limits, copy `hooks/limits-gate.sh` again.** An older lookup of the main branch, which no longer decided anything, is gone.
+- `limits-gate.sh`: a commit that is on a remote already could be refused when it was pushed again under another branch name (`git push origin develop:release-1`, with `main` behind). It now passes: what is on any remote counts as published. **If you use the limits, copy `hooks/limits-gate.sh` again.** An older lookup of the main branch, which no longer decided anything, is gone.
 - `layers.md`: run the copied tests as their own script, not on every test run (#16).
 - Our own tests, after an audit that broke the code in about 130 ways: seven removed that never noticed anything another test missed, two merged, about 80 small cases share a commit instead of making one each. Repeating the breaks afterwards: everything noticed before is still noticed. New: a test that fails when the shipped setting for type-only imports is switched off (nothing noticed before), and one that fails when the shortest loop is searched depth-first (the old one did not). `graph.test.ts` no longer times out on a busy machine, and `npm test` uses every core.
 
