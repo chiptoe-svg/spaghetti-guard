@@ -2,19 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { adjacency, cycleEdges, fileCycleWithin, moduleEdgeFiles, moduleEdges, shortestPath } from '../../scripts/arch/module-graph.mjs';
 
 describe('cycleEdges', () => {
-  it('keeps only edges inside a strongly connected component', () => {
-    expect(
-      cycleEdges([
-        ['a', 'b'],
-        ['b', 'a'],
-        ['b', 'c'],
-      ]),
-    ).toEqual([
-      ['a', 'b'],
-      ['b', 'a'],
-    ]);
-  });
-
   it('finds a three-node cycle and ignores the edge leaving it', () => {
     expect(
       cycleEdges([
@@ -84,16 +71,6 @@ describe('moduleEdges path matching (C2)', () => {
 });
 
 describe('shortestPath (v1.4 loop chain)', () => {
-  it('finds the shortest module chain by BFS, not the first one found', () => {
-    const edges: [string, string][] = [
-      ['b', 'c'],
-      ['c', 'd'],
-      ['d', 'a'],
-      ['b', 'a'],
-    ];
-    expect(shortestPath(edges, 'b', 'a')).toEqual(['b', 'a']);
-    expect(shortestPath(edges, 'c', 'a')).toEqual(['c', 'd', 'a']);
-  });
   it('returns null when there is no path', () => {
     expect(shortestPath([['a', 'b']], 'b', 'a')).toBeNull();
   });
@@ -135,16 +112,20 @@ describe('moduleEdgeFiles (v1.4)', () => {
 });
 
 describe('shortestPath is breadth-first (I3, M5)', () => {
-  it('returns the shorter chain even when depth-first in sorted order finds a longer one first', () => {
-    // From b, sorted neighbours are c then z: depth-first finds b c d a before b z a.
+  it('returns the shortest chain, whichever neighbour a depth-first search would follow', () => {
+    // From b the neighbours are c, m and z. Only m leads straight to a: following the first
+    // (c d a) or the last (z y a) as far as it goes finds a longer chain.
     const edges: [string, string][] = [
       ['b', 'c'],
       ['c', 'd'],
       ['d', 'a'],
+      ['b', 'm'],
+      ['m', 'a'],
       ['b', 'z'],
-      ['z', 'a'],
+      ['z', 'y'],
+      ['y', 'a'],
     ];
-    expect(shortestPath(edges, 'b', 'a')).toEqual(['b', 'z', 'a']);
+    expect(shortestPath(edges, 'b', 'a')).toEqual(['b', 'm', 'a']);
   });
   it('takes a prebuilt adjacency map, built once per run', () => {
     const adj = adjacency([

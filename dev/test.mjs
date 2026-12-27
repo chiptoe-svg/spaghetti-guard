@@ -5,7 +5,7 @@
 //   --keep   leave the temp repo in place and print its path
 import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,6 +13,8 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REF = path.join(REPO, 'reference');
 const args = process.argv.slice(2).filter((a) => a !== '--keep');
 const keep = process.argv.includes('--keep');
+// Vitest leaves one core free by default, which on two cores means one test file at a time.
+const workers = args.some((a) => a.startsWith('--maxWorkers')) ? [] : [`--maxWorkers=${availableParallelism()}`];
 
 const missing = ['vitest', 'depcruise', 'tsc', 'eslint'].filter((b) => !existsSync(path.join(REPO, 'node_modules/.bin', b)));
 if (missing.length > 0) {
@@ -44,7 +46,7 @@ try {
   assemble(dir);
   // An outer git hook or a caller's settings must not leak into the repos the tests create.
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|ARCH_)/.test(k)));
-  const r = spawnSync(process.execPath, [path.join(REPO, 'node_modules/vitest/vitest.mjs'), 'run', '--root', dir, '--exclude', '**/fixtures/**', ...args], {
+  const r = spawnSync(process.execPath, [path.join(REPO, 'node_modules/vitest/vitest.mjs'), 'run', '--root', dir, '--exclude', '**/fixtures/**', ...workers, ...args], {
     cwd: dir,
     env,
     stdio: 'inherit',

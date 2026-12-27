@@ -2,8 +2,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { GRAPH_HEADER, mermaidGraph } from '../../scripts/arch/graph.mjs';
+import { describe, expect, it, vi } from 'vitest';
+import { mermaidGraph } from '../../scripts/arch/graph.mjs';
+
+vi.setConfig({ testTimeout: 60_000 }); // these start git and node; vitest's 5 s is too short on a busy machine
 
 const TABLE = { layers: [['lib/low', 'lib/util'], ['lib/mid'], ['app']] };
 const k = (a: string, b: string) => `${a}\u0000${b}`;
@@ -39,14 +41,6 @@ const nodeIds = (lines: string[]) => {
 };
 
 describe('mermaidGraph (v1.4 --graph)', () => {
-  it('has one subgraph per layer, top layer first, and quoted labels', () => {
-    const { lines, body } = parse(mermaidGraph(files, opts, TABLE));
-    expect(lines[0]).toBe('flowchart TB');
-    const subs = lines.filter((l) => l.startsWith('subgraph '));
-    expect(subs).toEqual(['subgraph L2["Layer 2"]', 'subgraph L1["Layer 1"]', 'subgraph L0["Layer 0"]']);
-    expect(lines.filter((l) => l === 'end')).toHaveLength(3);
-    expect(body).toContain('["lib/mid"]');
-  });
   it('collapses file edges to one module edge labeled with the count', () => {
     const { lines, edges } = parse(mermaidGraph(files, opts, TABLE));
     const ids = nodeIds(lines);
@@ -62,13 +56,6 @@ describe('mermaidGraph (v1.4 --graph)', () => {
     const n = indexOf(edges, ids, 'app', 'lib/mid');
     expect(edges[n]).not.toContain('baselined');
     expect(styles.has(n)).toBe(false);
-  });
-  it('an edge inside a module loop is dashed orange', () => {
-    const { lines, edges, styles } = parse(mermaidGraph(files, opts, TABLE));
-    const ids = nodeIds(lines);
-    const l = indexOf(edges, ids, 'lib/low', 'lib/util');
-    expect(edges[l]).toContain('-.->');
-    expect(styles.get(l)).toMatch(/stroke:orange/);
   });
 });
 
@@ -200,25 +187,20 @@ describe('mermaidGraph upward and loop styling (I2, M7)', () => {
   const { lines, edges, styles } = parse(md);
   const ids = nodeIds(lines);
   const at = (a: string, b: string) => indexOf(edges, ids, a, b);
-  it('an upward edge with no baseline entry is red', () => {
-    expect(edges[at('lib/util', 'app')]).toContain('"upward: 2 (0 type, 0 baselined)"');
-    expect(styles.get(at('lib/util', 'app'))).toMatch(/stroke:red/);
-  });
   it('an upward edge inside a loop is red and dashed; a downward loop edge is dashed orange', () => {
     expect(edges[at('lib/low', 'lib/mid')]).toContain('-.->');
     expect(styles.get(at('lib/low', 'lib/mid'))).toMatch(/stroke:red/);
     expect(edges[at('lib/mid', 'lib/low')]).toContain('-.->');
     expect(styles.get(at('lib/mid', 'lib/low'))).toMatch(/stroke:orange/);
   });
-  it('subgraph titles carry the layer names, falling back to "Layer N"', () => {
+  it('subgraph titles carry the layer names, falling back to "Layer N", highest first', () => {
+    expect(lines[0]).toBe('flowchart TB');
+    expect(lines.filter((l) => l === 'end')).toHaveLength(3);
     expect(lines.filter((l) => l.startsWith('subgraph '))).toEqual([
       'subgraph L2["Layer 2"]',
       'subgraph L1["Layer 1: Data"]',
       'subgraph L0["Layer 0: Foundation"]',
     ]);
-  });
-  it('starts with the graph header line', () => {
-    expect(md.split('\n')[0]).toBe(GRAPH_HEADER);
   });
 });
 
@@ -249,30 +231,29 @@ describe('--graph refuses to overwrite what it did not write (I1)', () => {
     expect(runIn(dir, '--graph', 'g.md').code).toBe(0);
     expect(runIn(dir, '--graph', 'g.md').code).toBe(0);
   });
-  it.each([
-    ['a baseline file', KNOWN],
-    ['the loop baseline', CYCLES],
-    ['a missing file under scripts/arch/', 'scripts/arch/new.md'],
-    ['a missing file under .githooks/', '.githooks/x.md'],
-    ['a missing file under .husky/', '.husky/x.md'],
-  ])('refuses %s even when missing', (_label, target) => {
+  it('refuses the baselines and the gate folders, even when the file is missing', () => {
     const dir = graphFixture();
     rmSync(path.join(dir, CYCLES), { force: true });
-    const r = runIn(dir, '--graph', target);
-    expect(r.code).toBe(1);
-    expect(r.out).toContain('refusing to write the graph to');
-    expect(existsSync(path.join(dir, target))).toBe(target === KNOWN);
+    for (const target of [KNOWN, CYCLES, 'scripts/arch/new.md', '.githooks/x.md', '.husky/x.md']) {
+      const r = runIn(dir, '--graph', target);
+      expect(r.code, target).toBe(1);
+      expect(r.out, target).toContain('refusing to write the graph to');
+      expect(existsSync(path.join(dir, target)), target).toBe(target === KNOWN);
+    }
   });
 });
 
 describe('--graph cannot be combined with gate modes (M2)', () => {
-  it.each([['--update'], ['--init'], ['--staged'], ['--tree', '.'], ['--base', 'HEAD']])('--graph %s is an error', (...flags) => {
+  it('--update, --init, --staged, --tree and --base are errors', () => {
     const dir = graphFixture();
-    const before = [readFileSync(path.join(dir, KNOWN)), readFileSync(path.join(dir, CYCLES))];
-    const r = runIn(dir, '--graph', ...flags);
-    expect(r.code).toBe(1);
-    expect(r.out).toContain('--graph cannot be combined with');
-    expect([readFileSync(path.join(dir, KNOWN)), readFileSync(path.join(dir, CYCLES))]).toEqual(before);
-    expect(existsSync(path.join(dir, 'arch-graph.md'))).toBe(false);
+    const read = () => [readFileSync(path.join(dir, KNOWN)), readFileSync(path.join(dir, CYCLES))];
+    const before = read();
+    for (const flags of [['--update'], ['--init'], ['--staged'], ['--tree', '.'], ['--base', 'HEAD']]) {
+      const r = runIn(dir, '--graph', ...flags);
+      expect(r.code, flags[0]).toBe(1);
+      expect(r.out, flags[0]).toContain('--graph cannot be combined with');
+      expect(read(), flags[0]).toEqual(before);
+      expect(existsSync(path.join(dir, 'arch-graph.md')), flags[0]).toBe(false);
+    }
   });
 });

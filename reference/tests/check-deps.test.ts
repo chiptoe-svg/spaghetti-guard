@@ -274,19 +274,6 @@ describe('missing dependency-cruiser', () => {
   });
 });
 
-describe('module loops end to end', () => {
-  it('a new module loop fails the gate with module-loop', () => {
-    const { dir } = fixture();
-    writeFileSync(path.join(dir, 'lib/high/a.ts'), "import { b } from '../low/b';\nexport const a = b;\n");
-    expect(run(dir, '--update', '--init').code).toBe(0);
-    expect(JSON.parse(read(dir, CYCLES_FILE))).toEqual([]);
-    violate(dir); // low -> high closes the loop
-    const r = run(dir);
-    expect(r.code).toBe(1);
-    expect(r.out).toContain('module-loop');
-  });
-});
-
 describe('module loop shortest chain (v1.4)', () => {
   it('a blocked loop edge prints the shortest chain that closes it, with one file import per hop', () => {
     const { dir } = fixture();

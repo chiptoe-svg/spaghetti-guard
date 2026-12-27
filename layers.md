@@ -74,6 +74,14 @@ How it behaves:
    - Delete the reference table's entries (they describe the repo the reference came from); do not keep them.
    - If the repo uses npm or yarn instead of pnpm, change `pnpm` in the hook messages and in these steps.
    - Run the bundled tests (`pnpm vitest run tests/arch/ --exclude '**/fixtures/**'`). The tests named `pairwise parity` and the `moduleOf`/`layerOf` parity test check your table; they must pass.
+   - Then keep them out of the everyday test run: they start git and node for almost every case, and in one app they were half of the whole run (#16). Add `'tests/arch/**'` to `test.exclude` in the repo's Vitest config (next to `...configDefaults.exclude`), and give them a config of their own, run with `vitest run --config vitest.gate.config.ts` as a `test:gate` script:
+
+     ```ts
+     import { defineConfig } from 'vitest/config';
+     export default defineConfig({ test: { include: ['tests/arch/**/*.test.ts'], exclude: ['**/fixtures/**', '**/node_modules/**'] } });
+     ```
+
+     Run `test:gate` after copying a release, and after a change to the table, the hooks or `.dependency-cruiser.cjs`; say so in the repo's agent instructions.
    - Most other tests use fixture repos built for a `lib/` layout and the reference table. On any other layout, expect most of `check-deps.test.ts`, `hooks.test.ts`, `module-graph.test.ts` and the fixture cases in `layer-rules.test.ts` to fail. Port their fixtures to your layout, or keep them running against the reference table (they test the gate's mechanics, not your table). Do not delete them silently: they are the gate's regression tests. `other-table.test.ts` brings its own table and a `src/` layout, so it must pass whatever your table says.
 5. **Install the hooks before anything else touches git:**
    - Make sure `core.hooksPath` points at the repo's hook folder for every clone (`"prepare": "git config core.hooksPath .githooks || true"`). **With `ignore-scripts=true` in `.npmrc` (or pnpm set to block scripts), `prepare` never runs and the gate is silently missing:** each clone then needs `git config core.hooksPath .githooks` once, by hand. Say so in the agent instructions. Check with `git config core.hooksPath`.
@@ -111,7 +119,7 @@ How it behaves:
 The gate itself does not depend on pnpm or vitest: the hooks run `node scripts/arch/check-deps.mjs` directly, and the checker only needs `dependency-cruiser` and `typescript` in `node_modules`. What assumes pnpm and vitest is text and tooling around it:
 
 - **npm or yarn:** use `npm run lint:deps` / `yarn lint:deps` in every command in these steps, the `prepare` script works unchanged, and change the word `pnpm` in the checker's messages (`UPDATE_HINT` and the two "dependency-cruiser not installed" errors in `check-deps.mjs`). `GATE_PATHS` and the workspace check name `pnpm-workspace.yaml`; on npm or yarn the `workspaces` key in `package.json` is what the monorepo check reads, and it already does.
-- **A repo that tests with `node --test` (or jest):** the bundled tests import only `describe`, `it`, `expect`, `afterEach` and `vi` (for a longer timeout) from vitest and use no mocks. Either add vitest as a devDependency just for them and run `npx vitest run tests/arch/ --exclude '**/fixtures/**'`, or port them: `node:test` for `describe`/`it`, and `node:assert/strict` in place of `expect` (`toBe` → `strictEqual`, `toEqual` → `deepStrictEqual`, `toContain` → `ok(x.includes(...))`, `toMatch` → `match`). Keeping vitest for these files is the smaller change; say which you chose in the repo's agent instructions.
+- **A repo that tests with `node --test` (or jest):** the bundled tests import only `describe`, `it`, `expect`, `beforeAll`, `afterEach` and `vi` (for a longer timeout) from vitest and use no mocks. Either add vitest as a devDependency just for them and run `npx vitest run tests/arch/ --exclude '**/fixtures/**'`, or port them: `node:test` for `describe`/`it`, and `node:assert/strict` in place of `expect` (`toBe` → `strictEqual`, `toEqual` → `deepStrictEqual`, `toContain` → `ok(x.includes(...))`, `toMatch` → `match`). Keeping vitest for these files is the smaller change; say which you chose in the repo's agent instructions.
 
 ## Common mistakes
 

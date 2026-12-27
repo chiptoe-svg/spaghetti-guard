@@ -3,9 +3,9 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeF
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-vi.setConfig({ testTimeout: 60_000 });
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const ROOT = path.resolve(__dirname, '../..');
 const HERE = existsSync(path.join(ROOT, 'scripts/arch/limits.mjs')) && spawnSync('python3', ['--version']).status === 0;
@@ -79,54 +79,24 @@ function repo(config: Config = CONFIG, extra: Record<string, string> = {}, nodeM
   return { dir, run, git, limits, put, commit, settings, list };
 }
 
+/** Many small cases in one commit, each in a folder of its own: what the hook said about each of them. */
+function together(cases: readonly (readonly string[])[], also: Record<string, string> = {}) {
+  const at = (i: number) => cases[i]![1]!.replace(/([^/]+)$/, `c${i}/$1`);
+  const c = { out: '', code: null as number | null };
+  beforeAll(() => {
+    const r = repo();
+    cases.forEach(([, , text], i) => r.put(at(i), text!));
+    for (const [f, text] of Object.entries(also)) r.put(f, text);
+    Object.assign(c, r.commit());
+  });
+  return { all: c, at, said: (i: number) => c.out.split('\n').filter((l) => l.includes(at(i))).join('\n') };
+}
+
 describe.runIf(HERE)('Python limits', () => {
   it('lists what is there today, without ESLint or node_modules', () => {
     const r = repo();
     expect(r.list()).toEqual({ 'app/big.py': { fileLines: 30 }, 'app/old.py': { boundaries: { database: 1 } } });
     expect(r.limits().out).toContain('limits ok');
-  });
-
-  it.each([
-    ['a new file is too long', lines(21), 'file-too-long app/x.py: 21 lines of code, the limit is 20'],
-    ['a function is too long', fn('f', 9), "function-too-long app/x.py: Function 'f', 9 lines of code, the limit is 8"],
-    ['a method is too long', `class A:\n${fn('f', 9).replace(/^/gm, '    ').trimEnd()}\n`, "Function 'A.f', 9 lines"],
-    ['a package is imported', 'import psycopg\n', 'boundary database app/x.py:1'],
-    ['a submodule is imported', 'import psycopg.rows as rows\n', 'boundary database'],
-    ['it is imported from', 'from psycopg import connect\n', 'boundary database'],
-    ['a dotted package is imported as a name', 'from google.cloud import storage\n', 'boundary database'],
-    ['it is imported inside a function', 'def f():\n    import psycopg\n    return psycopg\n', 'boundary database app/x.py:2'],
-    ['it is imported by name at run time', 'import importlib\np = importlib.import_module("psycopg")\n', 'boundary database app/x.py:2'],
-    ['it is imported with __import__', 'p = __import__("psycopg")\n', 'boundary database'],
-    ['os.environ is read', 'import os\nP = os.environ["P"]\n', 'boundary settings app/x.py:2: 1 import(s) or use(s) of os.environ'],
-    ['os.getenv is called', 'import os\nP = os.getenv("P")\n', 'boundary settings'],
-    ['os is renamed', 'import os as o\nP = o.environ.get("P")\n', 'boundary settings'],
-    ['environ is imported', 'from os import environ\nP = environ["P"]\n', 'boundary settings app/x.py:1'],
-    ['the file has Windows line ends and a BOM', '\ufeff' + 'import psycopg\r\n', 'boundary database app/x.py:1:'],
-    ['the file does not parse', 'def f(:\n', 'cannot read app/x.py:1'],
-  ])('a commit is blocked when %s', (_n, text, says) => {
-    const r = repo();
-    r.put('app/x.py', text);
-    const c = r.commit();
-    expect(c.out).toContain(says);
-    expect(c.code).not.toBe(0);
-  });
-
-  it.each([
-    ['blank lines, comments and docstrings', 'app/x.py', `"""${'doc\n'.repeat(30)}"""\n# c\n\n${lines(19)}`],
-    ['a long query inside a function', 'app/x.py', `def f():\n    return """\n${'  select 1\n'.repeat(15)}    """\n`],
-    ['an import for type checking only', 'app/x.py', 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import psycopg\n'],
-    ['a package whose name only starts the same', 'app/x.py', 'import psycopg_pool\nfrom google.cloud import storage_v2\n'],
-    ['a local module of that name, imported with a dot', 'app/x.py', 'from . import psycopg\nfrom .psycopg import y\n'],
-    ['other uses of os', 'app/x.py', 'import os\nP = os.path.join("a", "b")\nenviron = 1\n'],
-    ['a name that only looks like os', 'app/x.py', 'class os: environ = {}\nP = os.environ\n'],
-    ['a test', 'app/tests/test_x.py', `import psycopg\n${lines(30)}`],
-    ['generated code', 'app/x_pb2.py', lines(30)],
-    ['the folder that may', 'app/db/new.py', 'import psycopg\n'],
-  ])('a commit is let through with %s', (_n, file, text) => {
-    const r = repo();
-    r.put(file, text);
-    const c = r.commit();
-    expect(c.code, c.out).toBe(0);
   });
 
   it('is checked at push too, with the pushed copy of the reader', () => {
@@ -306,6 +276,55 @@ print(json.dumps(a))
     const text = r.run('cat', ['CLAUDE.md']).out;
     expect(text).toContain('Only `app/config.py` may read `os.environ`.');
     expect(text).not.toContain('process.env');
+  });
+});
+
+describe.runIf(HERE)('Python: a commit is blocked when', () => {
+  const cases = [
+    ['a new file is too long', 'app/x.py', lines(21), 'file-too-long app/x.py: 21 lines of code, the limit is 20'],
+    ['a function is too long', 'app/x.py', fn('f', 9), "function-too-long app/x.py: Function 'f', 9 lines of code, the limit is 8"],
+    ['a method is too long', 'app/x.py', `class A:\n${fn('f', 9).replace(/^/gm, '    ').trimEnd()}\n`, "Function 'A.f', 9 lines"],
+    ['a package is imported', 'app/x.py', 'import psycopg\n', 'boundary database app/x.py:1'],
+    ['a submodule is imported', 'app/x.py', 'import psycopg.rows as rows\n', 'boundary database'],
+    ['it is imported from', 'app/x.py', 'from psycopg import connect\n', 'boundary database'],
+    ['a dotted package is imported as a name', 'app/x.py', 'from google.cloud import storage\n', 'boundary database'],
+    ['it is imported inside a function', 'app/x.py', 'def f():\n    import psycopg\n    return psycopg\n', 'boundary database app/x.py:2'],
+    ['it is imported by name at run time', 'app/x.py', 'import importlib\np = importlib.import_module("psycopg")\n', 'boundary database app/x.py:2'],
+    ['it is imported with __import__', 'app/x.py', 'p = __import__("psycopg")\n', 'boundary database'],
+    ['os.environ is read', 'app/x.py', 'import os\nP = os.environ["P"]\n', 'boundary settings app/x.py:2: 1 import(s) or use(s) of os.environ'],
+    ['os.getenv is called', 'app/x.py', 'import os\nP = os.getenv("P")\n', 'boundary settings'],
+    ['os is renamed', 'app/x.py', 'import os as o\nP = o.environ.get("P")\n', 'boundary settings'],
+    ['environ is imported', 'app/x.py', 'from os import environ\nP = environ["P"]\n', 'boundary settings app/x.py:1'],
+    ['the file has Windows line ends and a BOM', 'app/x.py', '\ufeff' + 'import psycopg\r\n', 'boundary database app/x.py:1:'],
+    ['the file does not parse', 'app/x.py', 'def f(:\n', 'cannot read app/x.py:1'],
+  ] as const;
+  const c = together(cases);
+  it.each(cases.map((x, i) => [x[0], i] as const))('%s', (_name, i) => {
+    const [, file, , message] = cases[i]!;
+    expect(c.said(i), c.all.out).toContain(message.replace(file, c.at(i)));
+    expect(c.said(i)).not.toMatch(/^warning/m);
+    expect(c.all.code).not.toBe(0);
+  });
+});
+
+describe.runIf(HERE)('Python: a commit is let through with', () => {
+  const cases = [
+    ['blank lines, comments and docstrings', 'app/x.py', `"""${'doc\n'.repeat(30)}"""\n# c\n\n${lines(19)}`],
+    ['a long query inside a function', 'app/x.py', `def f():\n    return """\n${'  select 1\n'.repeat(15)}    """\n`],
+    ['an import for type checking only', 'app/x.py', 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import psycopg\n'],
+    ['a package whose name only starts the same', 'app/x.py', 'import psycopg_pool\nfrom google.cloud import storage_v2\n'],
+    ['a local module of that name, imported with a dot', 'app/x.py', 'from . import psycopg\nfrom .psycopg import y\n'],
+    ['other uses of os', 'app/x.py', 'import os\nP = os.path.join("a", "b")\nenviron = 1\n'],
+    ['a name that only looks like os', 'app/x.py', 'class os: environ = {}\nP = os.environ\n'],
+    ['a test', 'app/tests/test_x.py', `import psycopg\n${lines(30)}`],
+    ['generated code', 'app/x_pb2.py', lines(30)],
+    ['the folder that may', 'app/db/new.py', 'import psycopg\n'],
+  ] as const;
+  // One new file that is too long, so that the check has something to say about this commit.
+  const c = together(cases, { 'app/long.py': lines(21) });
+  it.each(cases.map((x, i) => [x[0], i] as const))('%s', (_name, i) => {
+    expect(c.all.out).toContain('file-too-long app/long.py');
+    expect(c.said(i)).toBe('');
   });
 });
 

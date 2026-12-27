@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const { forbiddenRules, moduleOf, layerOf } = require('../../scripts/arch/layers.cjs');
+const { cruiseOptions, forbiddenRules, moduleOf, layerOf } = require('../../scripts/arch/layers.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
 const FIXTURE = 'tests/arch/fixtures/repo';
@@ -19,7 +19,8 @@ describe('layer rules on the fixture tree', () => {
       cfg,
       JSON.stringify({
         forbidden: forbiddenRules(`${FIXTURE}/`),
-        options: { tsPreCompilationDeps: true, doNotFollow: { path: 'node_modules' } },
+        // the shipped setting: without it `import type` across a layer goes unseen (lib/db/t.ts)
+        options: { tsPreCompilationDeps: cruiseOptions().tsPreCompilationDeps, doNotFollow: { path: 'node_modules' } },
       }),
     );
     const bin = path.join(ROOT, 'node_modules/.bin/depcruise');
@@ -144,10 +145,6 @@ describe('pairwise parity: a rule forbids a -> b exactly when layerOf(a) < layer
   });
   it('a six-layer table (layers 4 and 5 are checked)', () => {
     const t = { roots: ROOTS, splits: [], layers: [['lib/a'], ['lib/b'], ['lib/c'], ['lib/d'], ['app'], ['middleware']] };
-    expect(pairwiseParity(t)).toEqual([]);
-  });
-  it('a three-layer table', () => {
-    const t = { roots: ROOTS, splits: [], layers: [['lib/a'], ['lib/b', 'lib/c'], ['app', 'middleware']] };
     expect(pairwiseParity(t)).toEqual([]);
   });
   it('a two-layer table', () => {

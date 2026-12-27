@@ -41,27 +41,17 @@ case "$1" in
     run commit --staged
     ;;
   push)
-    remote=${2:-origin}
-    # Pushed by URL there is nothing under that name; origin is the best guess.
-    [ -n "$(git for-each-ref --count=1 "refs/remotes/$remote" 2>/dev/null </dev/null)" ] || remote=origin
     while read -r local_ref local_sha remote_ref remote_sha; do
       case "$local_sha" in *[!0]*) ;; *) continue ;; esac # branch deletion
       commit=$(git rev-parse -q --verify "$local_sha^{commit}" </dev/null) || continue
-      # Compare with what the remote has of this branch, and with the remote's main branch.
-      # That of origin counts as well, and the one the branch left last wins: a fork's can lag behind.
-      default=""
-      nearest=""
-      for ref in "refs/remotes/$remote/HEAD" "refs/remotes/$remote/main" "refs/remotes/$remote/master" refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do
-        mb=$(git merge-base "$ref" "$commit" 2>/dev/null </dev/null) || continue
-        ahead=$(git rev-list --count "$mb..$commit" </dev/null) || continue
-        if [ -z "$nearest" ] || [ "$ahead" -lt "$nearest" ]; then nearest=$ahead; default=$ref; fi
-      done
+      # Compare with what the remote has of this branch, and with where it left everything else that is
+      # on a remote. limits.mjs keeps the newest of a line, so a main branch that lags behind does not count.
       set --
       case "$remote_sha" in *[!0]*) git merge-base "$remote_sha" "$commit" >/dev/null 2>&1 </dev/null && set -- --base "$remote_sha" ;; esac
-      [ -z "$default" ] || set -- "$@" --base "$default"
-      # And where it left anything else that is on a remote: a branch cut from develop, or from the
-      # project a fork came from, owes this main nothing.
-      for sha in $(git rev-list --boundary "$commit" --not --remotes 2>/dev/null </dev/null | sed -n 's/^-//p' | head -n 20); do
+      if [ -z "$(git rev-list -n 1 "$commit" --not --remotes 2>/dev/null </dev/null)" ]; then
+        set -- "$@" --base "$commit" # all of it is on a remote already, under another name
+      fi
+      for sha in $(git rev-list --boundary "$commit" --not --remotes 2>/dev/null </dev/null | sed -n 's/^-//p' | head -n 100); do
         set -- "$@" --base "$sha"
       done
       if ! git show "$commit:$script" >"$dir/limits.mjs" 2>/dev/null </dev/null; then

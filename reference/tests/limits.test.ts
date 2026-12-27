@@ -4,9 +4,9 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symli
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-vi.setConfig({ testTimeout: 60_000 });
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const ROOT = path.resolve(__dirname, '../..');
 const LIST = '.limits-baseline.json';
@@ -82,6 +82,19 @@ function repo(config: Config = CONFIG, extra: Record<string, string> = {}) {
   return { dir, run, git, limits, put, read, commit, settings, list: () => JSON.parse(read(LIST)) };
 }
 
+/** Many small cases in one commit, each in a folder of its own: what the hook said about each of them. */
+function together(cases: readonly (readonly string[])[], also: Record<string, string> = {}) {
+  const at = (i: number) => cases[i]![1]!.replace(/([^/]+)$/, `c${i}/$1`);
+  const c = { out: '', code: null as number | null };
+  beforeAll(() => {
+    const r = repo();
+    cases.forEach(([, , text], i) => r.put(at(i), text!));
+    for (const [f, text] of Object.entries(also)) r.put(f, text);
+    Object.assign(c, r.commit());
+  });
+  return { all: c, at, said: (i: number) => c.out.split('\n').filter((l) => l.includes(at(i))).join('\n') };
+}
+
 describe.runIf(HERE)('the list of today', () => {
   it('holds exactly what is over a limit or across a boundary, and allowed folders are not in it', () => {
     const r = repo();
@@ -96,7 +109,7 @@ describe.runIf(HERE)('the list of today', () => {
 });
 
 describe.runIf(HERE)('a commit is blocked when', () => {
-  it.each([
+  const cases = [
     ['a self-running function is over the limit', 'src/f.ts', `(async () => {\n${'  void 0;\n'.repeat(7)}})();\n`, 'Async arrow function, 9 lines of code'],
     ['a node: spelling of a package is imported', 'src/x.ts', "import { DatabaseSync } from 'node:sqlite';\nexport const p = DatabaseSync;\n", 'boundary database'],
     ['a package is imported with backticks', 'src/x.ts', 'export const p = () => import(`pg`);\n', 'boundary database'],
@@ -128,12 +141,13 @@ describe.runIf(HERE)('a commit is blocked when', () => {
     ['import.meta.env is read', 'src/x.ts', 'export const p = import.meta.env.P;\n', 'boundary settings'],
     ['env is imported from node:process', 'src/x.ts', "import { env } from 'node:process';\nexport const p = env.P;\n", 'boundary settings'],
     ['a file cannot be parsed', 'src/x.ts', 'export const = ;\n', 'cannot read src/x.ts:1'],
-  ])('%s', (_name, file, code, message) => {
-    const r = repo();
-    r.put(file, code);
-    const c = r.commit();
-    expect(c.out).toContain(message);
-    expect(c.code).not.toBe(0);
+  ] as const;
+  const c = together(cases);
+  it.each(cases.map((x, i) => [x[0], i] as const))('%s', (_name, i) => {
+    const [, file, , message] = cases[i]!;
+    expect(c.said(i), c.all.out).toContain(message.replace(file, c.at(i)));
+    expect(c.said(i)).not.toMatch(/^warning/m);
+    expect(c.all.code).not.toBe(0);
   });
 
   it('a listed function grows, but not when it is renamed or shrinks', () => {
@@ -190,7 +204,7 @@ describe.runIf(HERE)('a commit is blocked when', () => {
 });
 
 describe.runIf(HERE)('what is let through', () => {
-  it.each([
+  const cases = [
     ['a type-only import', 'src/x.ts', "import type { Pool } from 'pg';\nexport type P = Pool;\n"],
     ['an inline type import', 'src/x.ts', "import { type Pool } from 'pg';\nexport type P = Pool;\n"],
     ['a package with a similar name', 'src/x.ts', "import pg from 'pg-format';\nexport const p = pg;\n"],
@@ -198,12 +212,12 @@ describe.runIf(HERE)('what is let through', () => {
     ['a test file', 'src/x.test.ts', `import 'pg';\n${lines(40)}`],
     ['a declaration file', 'src/x.d.ts', lines(40).replace(/ = \d+/g, ': number')],
     ['a file outside the folders', 'tools/x.ts', lines(40)],
-  ])('%s', (_name, file, code) => {
-    const r = repo();
-    r.put(file, code);
-    r.put('src/touch.ts', 'export const t = 1;\n'); // so the check does run
-    const c = r.commit();
-    expect(c.code, c.out).toBe(0);
+  ] as const;
+  // One new file that is too long, so that the check has something to say about this commit.
+  const c = together(cases, { 'src/long.ts': lines(21) });
+  it.each(cases.map((x, i) => [x[0], i] as const))('%s', (_name, i) => {
+    expect(c.all.out).toContain('file-too-long src/long.ts');
+    expect(c.said(i)).toBe('');
   });
 });
 
@@ -419,6 +433,25 @@ describe.runIf(HERE)('the ways around it that the v1.9 reviews found', () => {
     expect(r.commit().code).toBe(0);
     const p = r.git('push', '-q', how === 'by URL' ? bare : 'origin', 'feat');
     expect(p.code, p.out).toBe(0);
+  });
+  it('a commit that is on the remote already may go out under another branch name', () => {
+    const r = repo({ ...CONFIG, boundaries: [] });
+    const bare = temp();
+    r.run('git', ['init', '-q', '--bare', bare]);
+    r.git('remote', 'add', 'origin', bare);
+    r.git('push', '-q', 'origin', 'main');
+    r.git('checkout', '-q', '-b', 'develop');
+    r.put('src/n.ts', "import 'redis';\n");
+    r.commit();
+    r.git('push', '-q', 'origin', 'develop');
+    r.settings({ ...CONFIG, boundaries: [{ name: 'cache', packages: ['redis'], only: ['src/db'] }] });
+    r.limits('--update');
+    r.commit();
+    expect(r.git('push', '-q', 'origin', 'develop').code).toBe(0);
+    for (const to of ['release-1', 'main']) {
+      const p = r.git('push', '-q', 'origin', `develop:${to}`);
+      expect(p.code, p.out).toBe(0);
+    }
   });
   it('a branch cut from upstream may be pushed to origin, a fork that lags behind', () => {
     const r = repo({ ...CONFIG, boundaries: [] });
@@ -685,10 +718,12 @@ describe.runIf(HERE)('levels', () => {
     expect(c.out).toContain('!!! newFile no longer blocks (warn): the owner must approve this');
     expect(c.out).toContain('!!! boundary settings no longer blocks (warn): the owner must approve this');
   });
-  it.each([['loose', 'levels must be advise, balanced, strict'], [{ size: 'warn' }, 'unknown level "size"'], [{ growth: 'maybe' }, 'growth must be block or warn']])('bad levels stop the check: %j', (levels, message) => {
+  it('bad levels stop the check', () => {
     const r = repo();
-    r.settings(at(levels));
-    expect(r.limits().out).toContain(message);
+    for (const [levels, message] of [['loose', 'levels must be advise, balanced, strict'], [{ size: 'warn' }, 'unknown level "size"'], [{ growth: 'maybe' }, 'growth must be block or warn']] as const) {
+      r.settings(at(levels));
+      expect(r.limits().out).toContain(message);
+    }
   });
   it('the guide says what is refused and what to do with a warning', () => {
     const r = repo(at('balanced'));
@@ -718,18 +753,20 @@ describe.runIf(HERE)('changing the settings', () => {
     r.put('src/new.ts', lines(21));
     expect(r.limits('--update').out).toContain('file-too-long src/new.ts: 21 lines of code, the limit is 20');
   });
-  it.each([
-    [{ ...CONFIG, maxFileLine: 5 }, 'unknown setting "maxFileLine"'],
-    [{ ...CONFIG, folders: ['nope'] }, 'no code file found in nope'],
-    [{ ...CONFIG, folders: ['./src'] }, 'without ./ or wildcards'],
-    [{ folders: ['src'] }, 'nothing to check'],
-    [{ ...CONFIG, boundaries: [{ name: 'x', only: ['src/db'] }] }, 'restricts nothing'],
-  ])('bad settings stop the check: %#', (config, message) => {
+  it('bad settings stop the check', () => {
     const r = repo();
-    r.settings(config as Config);
-    const c = r.limits();
-    expect(c.out).toContain(message);
-    expect(c.code).toBe(1);
+    for (const [config, message] of [
+      [{ ...CONFIG, maxFileLine: 5 }, 'unknown setting "maxFileLine"'],
+      [{ ...CONFIG, folders: ['nope'] }, 'no code file found in nope'],
+      [{ ...CONFIG, folders: ['./src'] }, 'without ./ or wildcards'],
+      [{ folders: ['src'] }, 'nothing to check'],
+      [{ ...CONFIG, boundaries: [{ name: 'x', only: ['src/db'] }] }, 'restricts nothing'],
+    ] as const) {
+      r.settings(config as unknown as Config);
+      const c = r.limits();
+      expect(c.out).toContain(message);
+      expect(c.code, message).toBe(1);
+    }
   });
 });
 

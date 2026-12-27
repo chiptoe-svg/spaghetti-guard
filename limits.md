@@ -67,6 +67,7 @@ Boundaries are clear-cut and fired seldom in the trials, so they block. Size is 
 
 `--no-verify` on push, `core.hooksPath` overrides and an unstaged edit to the hook file, as for the layer gate ([layers.md](layers.md)). Also:
 - whatever only warns;
+- code that reached any remote branch without the hook (`--no-verify`, a clone without hooks): from then on it counts as code that was there, on every branch that has it;
 - a commit that changes `limits.mjs` or the settings: it is judged by the changed version, with a notice at commit and at push;
 - access through a wrapper: if `src/db` exports a raw connection, anyone may use it;
 - network calls inside a package that is not named; aliases (`const p = process`, `import * as p from 'node:process'`); a `createRequire` result under an unusual name; package.json `imports` and npm aliases; paths built at run time;
