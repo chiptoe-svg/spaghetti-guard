@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.11 (unreleased)
+## v1.11 (2026-12-27)
 
 **A check you run now and then.** The trial of the guard (#12) found no repo that suited it, while every repo got something from the measuring step and the splitting guide. `SKILL.md` and the README now lead with those; hooks are an extra.
 
@@ -12,7 +12,7 @@ The measuring step gives better advice (#13, #14, #17):
 - **git-ignored files** are left out, and several packages without a workspace are named (uv, Lerna and Nx workspaces are recognized).
 - **New: files that only tests import** (#4), with the chain behind them. Files named elsewhere in the repo are kept apart as probably used, and files that a framework loads by place or name are left out.
 
-An independent review found six serious faults before the release, three of them advice that these changes had made too optimistic. All fixed, each with a test.
+An independent review in two rounds found eight serious faults before the release, most of them advice that these changes had made too optimistic or too strict. All fixed, each with a test.
 
 The rest:
 - **New: `tests.md`,** how to audit a test suite.

@@ -64,7 +64,7 @@ const EDGES_SHOWN = 12; // per folder loop in the text report; --json has all
 const STARTED_BY_NAME = new RegExp(
   [
     String.raw`(?:^|\/)app\/(?:.*\/)?(?:page|layout|route|loading|error|global-error|not-found|template|default|sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)\.[jt]sx?$`,
-    String.raw`(?:^|\/)(?:pages|routes|api|server|functions|composables|plugins|migrations|commands|management|templatetags)\/`,
+    String.raw`(?:^|\/)(?:pages|routes|migrations|commands|management|templatetags)\/`,
     String.raw`(?:^|\/)(?:middleware|instrumentation|proxy)\.[jt]s$`,
     String.raw`\.(?:config|stories|entity|model|subscriber|migration|seed|command|job|task|worker|handler|plugin)\.[cm]?[jt]sx?$`,
     String.raw`(?:^|\/)(?:__init__|__main__|conftest|setup|manage|wsgi|asgi|models|signals|tasks|admin|apps|urls|settings|celery)\.py$`,
@@ -515,18 +515,10 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
   nowhere.sort();
   const files = [...code.keys()].sort();
   const all = [...pairs.values()];
-  // `await import()` at the top of a file runs while it loads. Nothing before it on the line means the top.
+  const ts = lang === JS && all.some((p) => !p.hard && !p.typeOnly) ? loadTypescript() : null;
   const waits = new Map();
   const waitsAtTop = (f) => {
-    if (!waits.has(f)) {
-      let text = '';
-      try {
-        text = readFileSync(f, 'utf8');
-      } catch {
-        // a saved graph of files that are not here
-      }
-      waits.set(f, /^(?:export\s|const\s|let\s|var\s|await\s|\(|\{|[\w$.[]).*\bawait\s+import\(|^await\s+import\(/m.test(text));
-    }
+    if (!waits.has(f)) waits.set(f, awaitsAnImport(ts, f));
     return waits.get(f);
   };
   if (lang === JS) for (const p of all) if (!p.hard && !p.typeOnly && waitsAtTop(p.from)) p.hard = true;
@@ -582,7 +574,7 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
   return {
     files: files.length,
     limits,
-    onlyTests: { files: unused.length, lines: unused.reduce((n, f) => n + f.lines, 0), list: unused, named: found.filter((x) => x.namedIn), ...(alone.searched ? {} : { searched: false }) },
+    onlyTests: { files: unused.length, lines: unused.reduce((n, f) => n + f.lines, 0), list: unused, named: found.filter((x) => x.namedIn), ...(alone.skipped > 0 ? { notJudged: alone.skipped } : {}), ...(alone.searched ? {} : { searched: false }) },
     gitIgnoredLeftOut,
     testFilesLeftOut,
     skippedComponentFiles,
@@ -599,6 +591,28 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
     },
     folderLoops,
   };
+}
+
+/**
+ * Does the file wait for an import() while it loads, outside any function? Without TypeScript only
+ * the plain form is seen: one line that starts at the margin.
+ */
+function awaitsAnImport(ts, file) {
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return false; // a saved graph of files that are not here
+  }
+  if (!/\bawait\b/.test(text)) return false;
+  if (!ts) return text.split('\n').some((l) => /^\S.*\bawait\s+import\(|^await\s+import\(/.test(l) && !/=>|\bfunction\b/.test(l.slice(0, l.indexOf('await'))));
+  const visit = (n, waiting) => {
+    if (ts.isFunctionLike(n)) return false;
+    if (waiting && n.kind === ts.SyntaxKind.ImportKeyword && n.parent.kind === ts.SyntaxKind.CallExpression) return true;
+    const now = waiting || n.kind === ts.SyntaxKind.AwaitExpression;
+    return ts.forEachChild(n, (c) => visit(c, now) || undefined) ?? false;
+  };
+  return visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.(?:tsx|jsx|[cm]?js)$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS), false);
 }
 
 /**
@@ -642,6 +656,7 @@ function bendsRelativePaths(file, seen = new Set()) {
   } catch {
     return false;
   }
+  text = text.replace(/"(?:\\.|[^"\\])*"|\/\/.*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '"' ? m : ' ')); // comments out, strings kept
   if (/"rootDirs"/.test(text) || /"[./][^"]*\*"\s*:\s*\[/.test(text)) return true; // rootDirs, or a "paths" key such as "/x/*"
   const parents = [...(text.match(/"extends"\s*:\s*(\[[^\]]*\]|"[^"]*")/)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   return parents.some((x) => {
@@ -688,7 +703,10 @@ function onlyTests(json, files, lang, ignored) {
     for (let at = manifest.indexOf(name); at !== -1; at = manifest.indexOf(name, at + 1)) if (!/[\w/-]/.test(manifest[at + name.length] ?? '')) return true;
     return false;
   };
-  const byPlace = /"expo(?:-router)?"/.test(pkg) ? ['app/', 'src/app/'] : [];
+  const byPlace = []; // [start of the path, ending or '']
+  if (/"expo(?:-router)?"/.test(pkg)) byPlace.push(['app/', ''], ['src/app/', '']);
+  if (/"(?:nuxt|nitro|nitropack)"/.test(pkg)) for (const top of ['', 'src/', 'app/']) for (const d of ['server/api/', 'server/routes/', 'server/middleware/', 'server/plugins/', 'composables/', 'plugins/', 'middleware/', 'utils/']) byPlace.push([top + d, '']);
+  byPlace.push(['api/', ''], ['functions/', ''], ['netlify/functions/', '']); // serverless functions, at the top only
   const byPath = new Set();
   let looked = false;
   /** Places the code builds a path to: a dynamic import with a variable in it, new URL('./worker.ts', ...), pkgutil in a package. */
@@ -697,12 +715,13 @@ function onlyTests(json, files, lang, ignored) {
     for (const f of files) {
       const text = read(f);
       if (lang === PYTHON) {
-        if (/\biter_modules\(|\bwalk_packages\(|\bimport_module\((?!\s*["'][^"'{]*["']\s*[,)])/.test(text)) byPlace.push(path.posix.dirname(f) === '.' ? '' : `${path.posix.dirname(f)}/`);
+        if (/\biter_modules\(|\bwalk_packages\(|\bimport_module\((?!\s*["'][^"'{]*["']\s*[,)])/.test(text)) byPlace.push([path.posix.dirname(f) === '.' ? '' : `${path.posix.dirname(f)}/`, '']);
         continue;
       }
       for (const [, spec] of text.matchAll(/(?:\bimport|\brequire|\bnew URL|\bglob|\bresolve)\(\s*[`'"](\.{1,2}\/[^`'"\n]*)/g)) {
         const at = path.posix.join(path.posix.dirname(f), spec.replace(/[$*{].*$/, ''));
-        if (/[$*{]/.test(spec)) byPlace.push(spec.replace(/[$*{].*$/, '').endsWith('/') ? `${at.replace(/\/$/, '')}/` : at);
+        const ending = spec.match(/[}*](\.\w+)$/)?.[1] ?? '';
+        if (/[$*{]/.test(spec)) byPlace.push([spec.replace(/[$*{].*$/, '').endsWith('/') ? `${at.replace(/\/$/, '')}/` : at, ending]);
         else byPath.add(at.replace(/\.[^./]+$/, ''));
       }
     }
@@ -711,13 +730,15 @@ function onlyTests(json, files, lang, ignored) {
     if (STARTED_BY_NAME.test(f)) return true;
     if (!looked) lookForPaths();
     const stem = f.replace(/\.[^./]+$/, '');
-    if (byPath.has(stem) || byPlace.some((p) => f.startsWith(p))) return true;
+    if (byPath.has(stem) || byPlace.some(([p, ending]) => f.startsWith(p) && (!ending || f.endsWith(ending) || (/^\.[cm]?jsx?$/.test(ending) && /\.[cm]?[jt]sx?$/.test(f))))) return true;
     if (mentions(stem) || mentions(stem.split('/').join('.'))) return true;
     // Published from a build folder: "main": "dist/index.js" is src/index.ts.
     if (lang === JS && stem.includes('/') && mentions(stem.slice(stem.indexOf('/')))) return true;
     return /^#!|^if __name__ ==/m.test(read(f));
   };
   const dead = new Set(files.filter((f) => !isTest(f) && importers.get(f).size > 0));
+  // Only tests import it, but something else may well start it. __init__.py is part of every package.
+  const skipped = [...dead].filter((f) => !f.endsWith('__init__.py') && [...importers.get(f)].every(isTest) && started(f)).length;
   const inUse = [...dead].filter((f) => started(f) || [...importers.get(f)].some((i) => !isTest(i) && !dead.has(i)));
   while (inUse.length > 0) {
     const f = inUse.pop();
@@ -745,7 +766,7 @@ function onlyTests(json, files, lang, ignored) {
     kept.add(f);
     next.push(...(uses.get(f) ?? []));
   }
-  return { searched: places !== null, files: [...out].filter((f) => named.has(f) || !kept.has(f)).sort().map((file) => ({ file, namedIn: named.get(file) })) };
+  return { searched: places !== null, skipped, files: [...out].filter((f) => named.has(f) || !kept.has(f)).sort().map((file) => ({ file, namedIn: named.get(file) })) };
 }
 
 /**
@@ -1095,11 +1116,12 @@ function pick(m, ws) {
   }
   if (throughRoot.length > 0) {
     const { folder, files } = throughRoot[0].throughRoot;
-    const why = `${throughRoot.length === 1 ? 'the only folder loop that matters runs' : `the ${throughRoot.length} folder loops that matter run`} through the files directly in a source folder (${files} files directly in ${folder}), counted as one folder; the folders below do not loop among themselves. Whether they have upward imports is not measured: if the owner can name layers, ask`;
+    const why = `${throughRoot.length === 1 ? 'the only folder loop that matters runs' : `the ${throughRoot.length} folder loops that matter run`} through the files directly in a source folder (${files} files directly in ${folder}), counted as one folder; the folders below do not loop among themselves`;
+    const caveat = '. Upward imports between them are not measured; if the owner can name layers that must hold, that speaks for the full gate';
     const row = 'a folder loop made only by the files directly in a source folder';
     return circles > 0
-      ? { pick: 'cycles', row, reason: `${why}. ${circles} file-level circle(s)` }
-      : { pick: 'none', row, reason: `${why}, and there is no file-level circle that matters` };
+      ? { pick: 'cycles', row, reason: `${why}. There are ${circles} file-level circle(s)${caveat}` }
+      : { pick: 'none', row, reason: `${why}, and there is no file-level circle that matters${caveat}` };
   }
   if (allLoops > 0) {
     return circles > 0
@@ -1186,11 +1208,12 @@ function partText(r, whole) {
   lines.push('upward imports: not measured (they need a layer table; none is invented here)');
   const limits = limitsText(r.limits, python ? PYTHON : JS);
   lines.push(...limits.lines);
-  const { files: count, lines: size, list, named, searched } = r.onlyTests;
-  if (count + named.length > 0) {
+  const { files: count, lines: size, list, named, searched, notJudged = 0 } = r.onlyTests;
+  if (count + named.length + notJudged > 0) {
     const shown = count > 0 ? `, ${plural(size, 'line')} of code: ${list.slice(0, 5).map((f) => f.file).join(', ')}${count > 5 ? ', ... (all in --json)' : ''}; one may still be loaded by its name or path${python ? ', or by users of a library' : ''}${searched === false ? ' (not a git repo, so other uses were not looked for)' : ''}: see tests.md before deleting` : '';
     const more = named.length > 0 ? `; ${named.length} more ${named.length === 1 ? 'is' : 'are'} named elsewhere in the repo, so probably used (${named.slice(0, 2).map((f) => `${f.file} in ${f.namedIn}`).join(', ')}${named.length > 2 ? ', ...' : ''})` : '';
-    lines.push(`imported only by tests: ${plural(count, 'file')}${shown}${more}`);
+    const placed = notJudged > 0 ? `; ${notJudged} more ${notJudged === 1 ? 'is' : 'are'} where a framework or a loader looks, so not judged` : '';
+    lines.push(`imported only by tests: ${plural(count, 'file')}${shown}${more}${placed}`);
   }
   lines.push('');
   lines.push(`pick: ${r.pick.pick} — ${r.pick.reason}`);

@@ -167,18 +167,37 @@ def owner(chain):
 
 def called_at_load(tree):
     """Names that are called while the file loads, directly or by something that is."""
+    classes = {n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)} | {"self", "cls"}
+
+    def name_of(f):
+        """The function meant, when it can be one of this file: f(), self.f(), Some.f() or Some().f()."""
+        if isinstance(f, ast.Name):
+            return f.id
+        if isinstance(f, ast.Attribute):
+            on = f.value.func if isinstance(f.value, ast.Call) else f.value
+            return f.attr if isinstance(on, ast.Name) and on.id in classes else None
+        return None
+
     calls = {}  # owner -> names called there
     todo = [(tree, ())]
     while todo:
         node, chain = todo.pop()
-        names = [node.func] if isinstance(node, ast.Call) else []
+        if isinstance(node, ast.Call):
+            calls.setdefault(owner(chain), set()).add(name_of(node.func))
+        body = None
         if isinstance(node, DEF + (ast.ClassDef,)):
             for d in node.decorator_list:
-                calls.setdefault(owner(chain), set()).add(getattr(d, "id", getattr(d, "attr", None)))
-            chain = chain + ((node.name, isinstance(node, DEF)),)
-        for f in names:
-            calls.setdefault(owner(chain), set()).add(getattr(f, "id", getattr(f, "attr", None)))
-        todo.extend((child, chain) for child in ast.iter_child_nodes(node))
+                calls.setdefault(owner(chain), set()).add(name_of(d))
+            body = chain + ((node.name, isinstance(node, DEF)),)
+        elif isinstance(node, ast.Lambda):
+            body = chain + (("<lambda>", True),)
+        elif isinstance(node, ast.If) and isinstance(node.test, ast.Compare) and getattr(node.test.left, "id", None) == "__name__":
+            todo.extend((child, chain) for child in node.orelse)  # runs only as a program, not when imported
+            continue
+        # Decorators, default values and base classes run where the function or class stands.
+        inside = node.body if isinstance(getattr(node, "body", None), list) else [getattr(node, "body", None)]
+        inner = {id(child) for child in inside} if body else set()
+        todo.extend((child, body if id(child) in inner else chain) for child in ast.iter_child_nodes(node))
     done, todo = set(), list(calls.get(None, ()))
     while todo:
         name = todo.pop()

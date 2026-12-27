@@ -945,7 +945,7 @@ describe('measure.mjs gives advice that fits (v1.11, issues #13, #14 and #17)', 
   it('files that are loaded by their place, a built path or a published name are not called unused', () => {
     const names = ['server/api/orders.get.ts', 'api/hello.ts', 'src/composables/useX.ts', 'src/plugins/p.ts', 'src/user.entity.ts', 'src/handlers/go.ts', 'src/index.ts', 'src/worker.ts', 'src/dead.ts'];
     const g = { ...Object.fromEntries(names.map((n) => [n, [] as string[]])), 'src/index.ts': ['src/behind.ts'], 'src/behind.ts': [], 'src/main.ts': [], 'src/t.test.ts': names };
-    const files = { 'package.json': '{ "name": "x", "main": "dist/index.js" }', 'src/main.ts': 'export const f = (n) => import(`./handlers/${n}.ts`);\nnew Worker(new URL("./worker.ts", import.meta.url));\n' };
+    const files = { 'package.json': '{ "name": "x", "main": "dist/index.js", "dependencies": { "nuxt": "4" } }', 'src/main.ts': 'export const f = (n) => import(`./handlers/${n}.ts`);\nnew Worker(new URL("./worker.ts", import.meta.url));\n' };
     expect(unused(g, files, ['src', 'server', 'api'])).toEqual(['src/dead.ts']);
     const expo = { 'app/profile.tsx': [], 'app/x.test.ts': ['app/profile.tsx'] };
     expect(unused(expo, { 'package.json': '{ "dependencies": { "expo-router": "1" } }' }, ['app'])).toEqual([]);
@@ -987,7 +987,7 @@ describe('measure.mjs gives advice that fits (v1.11, issues #13, #14 and #17)', 
     const small = cruise({ 'src/main.ts': ['src/a/x.ts'], 'src/h.ts': [], 'src/a/x.ts': ['src/h.ts'] });
     expect(measure(small, ['--json', 'src']).json().pick.reason).toMatch(/no folder loop that matters/);
     const g = features({ 'src/main.ts': ['src/a/m1.ts'] });
-    expect(measure(g, ['--json', 'src']).json().pick.reason).toMatch(/upward imports/);
+    expect(measure(g, ['--json', 'src']).json().pick.reason).toMatch(/Upward imports/);
   });
   it('a file that was renamed is marked in a short history too', () => {
     const g = cruise({ 'src/b.ts': [], 'src/c.ts': [] });
@@ -1006,5 +1006,48 @@ describe('measure.mjs gives advice that fits (v1.11, issues #13, #14 and #17)', 
     const out = measure(g, ['src'], setup).out;
     expect(out).toMatch(/^ {2}src\/b\.ts: .*; new here/m);
     expect(out).toMatch(/^ {2}src\/c\.ts: 700 lines, changed in 1 of the last 3 commits$/m);
+  });
+
+  // ---- second pass of that review ----
+  it.each([true, false])('knows an import() that runs at load from one in an ordinary function (typescript here: %s)', (ts) => {
+    const pick = (line: string) => {
+      const g = lazy(cruise({ ...plain('src', 60), 'src/a.ts': ['src/b.ts'], 'src/b.ts': [] }), 'src/b.ts', 'src/a.ts');
+      return measure(g, ['--json', 'src'], (d) => {
+        write({ 'src/b.ts': line })(d);
+        if (ts) symlinkSync(path.join(ROOT, 'node_modules'), path.join(d, 'node_modules'));
+      }).json().pick.pick;
+    };
+    for (const later of ["export const load = async () => await import('./a');\n", "export async function l() { return await import('./a'); }\n", "app.get('/x', async () => { const a = await import('./a'); });\n"]) expect(pick(later), later).toBe('none');
+    expect(pick("export const a = await import('./a');\n")).toBe('cycles');
+    if (ts) for (const now of ["const {\n  a,\n} = await import('./a');\n", "if (x) {\n  await import('./a');\n}\n", "await Promise.all([import('./a')]);\n"]) expect(pick(now), now).toBe('cycles');
+  });
+  it('Python: tells a call at load from one that only looks like it', () => {
+    const pick = (model: string) => measure(null, ['--json', 'app'], write({ 'app/__init__.py': '', 'app/features.py': 'from app.model import m\nx = 1\n', 'app/model.py': model })).json().pick.pick;
+    const inside = '    from app.features import x\n    return x\n';
+    for (const later of [
+      `m = 1\ndef main():\n${inside}if __name__ == "__main__":\n    main()\n`,
+      `import os\nm = os.environ.get("A")\nclass C:\n    def get(self):\n        from app.features import x\n        return x\n`,
+      `def f():\n${inside}m = lambda: f()\n`,
+    ]) expect(pick(later), later).toBe('none');
+    for (const now of [
+      `def reg(n):\n${inside.replace('return x', 'return lambda f: f')}@reg("a")\ndef m():\n    pass\n`,
+      `def load():\n${inside}def m(a=load()):\n    pass\n`,
+      `class C:\n    def go(self):\n        from app.features import x\n        return x\nm = C().go()\n`,
+    ]) expect(pick(now), now).toBe('import-linter');
+  });
+  it('an Express server/ folder is ordinary code, a Nuxt one is not; what was skipped is counted', () => {
+    const g = { 'server/index.ts': ['server/live.ts'], 'server/live.ts': [], 'server/old.ts': [], 'server/api/x.ts': [], 'server/t.test.ts': ['server/old.ts', 'server/api/x.ts'] };
+    expect(unused(g, { 'package.json': '{ "dependencies": { "express": "5" } }' }, ['server'])).toEqual(['server/api/x.ts', 'server/old.ts']);
+    const nuxt = measure(cruise(g), ['server'], write({ ...Object.fromEntries(Object.keys(g).map((f) => [f, 'x\n'])), 'package.json': '{ "dependencies": { "nuxt": "4" } }' })).out;
+    expect(nuxt).toMatch(/^imported only by tests: 1 file.*server\/old\.ts.*; 1 more is where a framework or a loader looks, so not judged/m);
+  });
+  it('a path built for one kind of file covers only that kind', () => {
+    const g = { 'src/main.ts': [], 'src/dead.ts': [], 'src/t.test.ts': ['src/dead.ts'] };
+    expect(unused(g, { 'src/main.ts': 'export const f = (n) => import(`./${n}.json`);\n' })).toEqual(['src/dead.ts']);
+  });
+  it('a setting that is commented out in tsconfig does not count', () => {
+    const g = cruise({ 'src/a.ts': ['unres:../x/gone.js'] });
+    const config = '{\n  "compilerOptions": {\n    // "rootDirs": [],\n    /* "paths": { "/x/*": ["y"] }, */\n    "strict": true, "paths": { "@/*": ["./src/*"] }\n  }\n}\n';
+    expect(measure(g, ['--json', 'src'], write({ 'src/a.ts': 'x\n', 'tsconfig.json': config })).json().pick.pick).toBe('none');
   });
 });
