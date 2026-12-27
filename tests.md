@@ -9,12 +9,12 @@ Look for gaps as well as waste. In the first two audits (below) few tests were u
 - Report first. Change nothing until the owner has seen it.
 - **Never propose removing a test because it fails, or one that was added for a past bug.** Look it up: `git log -S'<test name>' -- <file>`.
 - Check that the suite is safe to run before running it: live databases, paid services, scripts that install or delete.
-- Break code only in a throwaway copy (`git worktree add --detach /tmp/audit`), never in the working tree.
+- Break code only in a throwaway copy (`git worktree add --detach /tmp/audit`), never in the working tree. The copy has no installed packages: install them there, or link `node_modules` or the virtual environment.
 - Nothing else running on the machine: a busy one makes tests time out, which looks like a finding. Agree on a time limit first. The breaking step took over an hour in a suite of 8 minutes.
 
 ## 1. Where the time goes
 
-Cheapest, and often the largest gain. Run the suite once with a report per test (`vitest run --reporter=json`, `pytest --durations=0`) and list:
+Cheapest, and often the largest gain. Run the suite once with a report per test (`vitest run --reporter=json`, `pytest --durations=0 -vv`) and list:
 
 - total time, tests per file, the ten slowest;
 - **cores used:** some runners leave one free, which on two cores means one file at a time;

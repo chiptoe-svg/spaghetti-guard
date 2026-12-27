@@ -156,24 +156,59 @@ class Modules:
         return found
 
 
-def imports(tree):
-    """(node, only for type checking, inside a function) for every import, wherever it stands."""
-    todo = [(tree, False, False)]
+def owner(chain):
+    """What has to be called for code inside these functions and classes to run; None when it runs at load."""
+    for n in range(len(chain) - 1, -1, -1):
+        if chain[n][1]:
+            made = chain[n][0] in ("__init__", "__new__", "__post_init__") and n > 0
+            return chain[n - 1][0] if made else chain[n][0]
+    return None
+
+
+def called_at_load(tree):
+    """Names that are called while the file loads, directly or by something that is."""
+    calls = {}  # owner -> names called there
+    todo = [(tree, ())]
     while todo:
-        node, typing, lazy = todo.pop()
+        node, chain = todo.pop()
+        names = [node.func] if isinstance(node, ast.Call) else []
+        if isinstance(node, DEF + (ast.ClassDef,)):
+            for d in node.decorator_list:
+                calls.setdefault(owner(chain), set()).add(getattr(d, "id", getattr(d, "attr", None)))
+            chain = chain + ((node.name, isinstance(node, DEF)),)
+        for f in names:
+            calls.setdefault(owner(chain), set()).add(getattr(f, "id", getattr(f, "attr", None)))
+        todo.extend((child, chain) for child in ast.iter_child_nodes(node))
+    done, todo = set(), list(calls.get(None, ()))
+    while todo:
+        name = todo.pop()
+        if name is None or name in done:
+            continue
+        done.add(name)
+        todo.extend(calls.get(name, ()))
+    return done
+
+
+def imports(tree):
+    """(node, only for type checking, the function that has to be called first or None) for every import."""
+    todo = [(tree, False, ())]
+    while todo:
+        node, typing, chain = todo.pop()
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            yield node, typing, lazy
+            yield node, typing, owner(chain)
             continue
         guard = set()
         if isinstance(node, ast.If) and getattr(node.test, "id", getattr(node.test, "attr", None)) == "TYPE_CHECKING":
             guard = {id(child) for child in node.body}
-        lazy = lazy or isinstance(node, DEF)  # runs when it is called, not when the file loads
-        todo.extend((child, typing or id(child) in guard, lazy) for child in ast.iter_child_nodes(node))
+        if isinstance(node, DEF + (ast.ClassDef,)):
+            chain = chain + ((node.name, isinstance(node, DEF)),)
+        todo.extend((child, typing or id(child) in guard, chain) for child in ast.iter_child_nodes(node))
 
 
 def dependencies(file, tree, modules):
     out = []
-    lazy = False  # the import at hand stands inside a function
+    lazy = False  # the import at hand runs only when something calls its function later
+    called = None
 
     def add(target, spec, typing):
         kinds = ["local", "import"] + (["type-only"] if typing else [])
@@ -203,8 +238,10 @@ def dependencies(file, tree, modules):
         else:
             out.append({"module": spec, "resolved": spec, "dependencyTypes": ["npm", "import"] + (["type-only"] if typing else [])})
 
-    for node, typing, inside_function in imports(tree):
-        lazy = inside_function
+    for node, typing, function in imports(tree):
+        if function and called is None:
+            called = called_at_load(tree)
+        lazy = bool(function) and function not in called
         if isinstance(node, ast.Import):
             for alias in node.names:
                 absolute(alias.name.split("."), [], typing)

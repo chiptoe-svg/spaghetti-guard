@@ -1,6 +1,6 @@
 ---
 name: spaghetti-guard
-description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code: its import graph is tangled (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when a file or function has grown too long and needs splitting, when a test suite has grown slow or full of tests that may not be needed, when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
+description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code, with a tangled import graph (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when a file or function has grown too long and needs splitting, when a test suite has grown slow or full of tests that may not be needed, when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
 ---
 
 # Spaghetti guard
@@ -41,7 +41,9 @@ The `also:` line comes on top of the pick, **none** included:
 Read its output with three cautions:
 - **`pick: undecided`** means do not install anything yet: either local imports did not resolve (pass `--ts-config` or fix the paths and measure again), or no row fits and the owner must name the upward imports worth stopping.
 - **Its folder loops are a pre-table estimate.** It groups by the first folder under each source folder; a gate with a layer table that splits folders (`lib/ai/agent` apart from `lib/ai`) will find fewer or different loops. Use it to choose a pick and to see where the tangle is, not as the gate's count.
-- **Loops it calls harmless** are closed only by a lazy `import()`, or in Python by an import inside a function: everything is loaded before that line runs. They do not count toward the pick. The same goes for a folder loop that only runs through the files directly in a source folder.
+- **Loops it calls usually harmless** are closed only by a lazy `import()`, or in Python by an import inside a function: normally everything is loaded before that line runs. They do not count toward the pick. It checks for the exceptions it can see (`await import()` at the top of a file, a Python function the same file calls while loading), not for a call from another file.
+- **A folder loop that only runs through the files directly in a source folder** does not count either: those files are one "folder" here only because they lie side by side. If the owner can name layers that must hold, that still speaks for **layers**.
+- **"Imported only by tests" is a lead, not a verdict:** see [tests.md](tests.md), section 2.
 - It cannot judge the process-boundary rows, whether Python has layers worth naming, or whether one named boundary is the real need; it says so in its last line.
 
 **Pick:** go down the table and **take the first row that fits**. The thresholds are judgment, not measured; when the owner is not available, make the pick, write down why, and install nothing heavier than **cycles** (or **Python: import-linter**) until they confirm.

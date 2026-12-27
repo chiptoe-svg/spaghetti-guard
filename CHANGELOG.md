@@ -6,11 +6,13 @@
 
 The measuring step gives better advice (#13, #14, #17):
 - **A folder loop that only runs through the files directly in a source folder** no longer picks the layer gate. A repo that had sorted its code into folders was told to install the heaviest gate for it.
-- **Loops closed only by a lazy `import()`,** or in Python by an import inside a function, are marked harmless and ask for no tool.
+- **Loops closed only by a lazy `import()`,** or in Python by an import inside a function, are marked usually harmless and ask for no tool, unless that import runs while the files load.
 - **A relative import with no file behind it** (a browser URL, a file made at build time) no longer makes the pick `undecided`.
 - **How often a long file changed** is counted over the last 100 commits first, then the last 500, and a file that is new there is marked: its history before a move is not counted.
-- **git-ignored files** are left out, and several packages without a workspace are named.
-- **New: files that only tests import** (#4), with the chain behind them. Files named elsewhere in the repo are kept apart as probably used.
+- **git-ignored files** are left out, and several packages without a workspace are named (uv, Lerna and Nx workspaces are recognized).
+- **New: files that only tests import** (#4), with the chain behind them. Files named elsewhere in the repo are kept apart as probably used, and files that a framework loads by place or name are left out.
+
+An independent review found six serious faults before the release, three of them advice that these changes had made too optimistic. All fixed, each with a test.
 
 The rest:
 - **New: `tests.md`,** how to audit a test suite.
