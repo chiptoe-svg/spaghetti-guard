@@ -1050,4 +1050,17 @@ describe('measure.mjs gives advice that fits (v1.11, issues #13, #14 and #17)', 
     const config = '{\n  "compilerOptions": {\n    // "rootDirs": [],\n    /* "paths": { "/x/*": ["y"] }, */\n    "strict": true, "paths": { "@/*": ["./src/*"] }\n  }\n}\n';
     expect(measure(g, ['--json', 'src'], write({ 'src/a.ts': 'x\n', 'tsconfig.json': config })).json().pick.pick).toBe('none');
   });
+
+  // #18
+  it("leaves out this gate's own broken examples and says so; other folders called fixtures are the repo's", () => {
+    const g = cruise({ 'src/a.ts': [], 'tests/fixtures/b.ts': [], 'tests/arch/x.test.ts': ['src/a.ts'], 'tests/arch/fixtures/repo/lib/q.ts': ['unres:@/gone', 'src/a.ts'], 'tests/arch/fixtures/repo/lib/r.ts': [] });
+    const j = measure(g, ['--json', 'src', 'tests']).json();
+    expect(j.files).toBe(2);
+    expect(j.unresolved.local.count).toBe(0);
+    expect(j.pick.pick).toBe('none');
+    expect(j.gateFixturesLeftOut).toBe(2);
+    expect(measure(g, ['src', 'tests']).out).toMatch(/^this gate's own test examples .* left out: 2 files$/m);
+    // asked for by name, they are measured
+    expect(measure(g, ['--json', 'tests/arch/fixtures/repo']).json().files).toBe(2);
+  });
 });

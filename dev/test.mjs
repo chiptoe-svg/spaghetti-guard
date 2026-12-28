@@ -3,6 +3,8 @@
 // builds that layout in a temp folder the way layers.md "Setup" steps 3 and 5 describe, and
 // runs vitest there. Nothing in reference/ needs to know it is being tested here.
 //   --keep   leave the temp repo in place and print its path
+// The assembled repo's own hooks do more than the gate, as many repos' do: the bundled tests must
+// take only the gate's part of them (#18).
 import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
@@ -22,6 +24,8 @@ if (missing.length > 0) {
   process.exit(2);
 }
 
+const OWN_STEP = "[ -f eslint.config.mjs ] || { echo 'a step of this repo itself: no eslint.config.mjs' >&2; exit 1; }\n";
+
 /** Lay reference/ out in `dir` as an adopting repo has it. */
 function assemble(dir) {
   const put = (from, to) => cpSync(path.join(REF, from), path.join(dir, to), { recursive: true });
@@ -33,8 +37,12 @@ function assemble(dir) {
   const snippet = readFileSync(path.join(REF, 'hooks/pre-commit-snippet.sh'), 'utf8');
   writeFileSync(
     path.join(dir, '.githooks/pre-commit'),
-    `#!/bin/sh\nstaged_all=$(git diff --cached --name-only --diff-filter=ACMRD)\n${snippet}`,
+    `#!/bin/sh\n${OWN_STEP}staged_all=$(git diff --cached --name-only --diff-filter=ACMRD)\n${snippet}${OWN_STEP}`,
   );
+  for (const f of ['pre-merge-commit', 'pre-push']) {
+    const p = path.join(dir, '.githooks', f);
+    writeFileSync(p, readFileSync(p, 'utf8').replace('#!/bin/sh\n', (first) => first + OWN_STEP));
+  }
   for (const f of ['pre-commit', 'pre-merge-commit', 'pre-push']) chmodSync(path.join(dir, '.githooks', f), 0o755);
   writeFileSync(path.join(dir, 'package.json'), '{ "name": "adopting-repo", "private": true }\n');
   symlinkSync(path.join(REPO, 'node_modules'), path.join(dir, 'node_modules'), 'dir');

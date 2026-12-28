@@ -18,6 +18,8 @@ const COMPONENT = /\.(?:vue|svelte)$/;
 // Test files, left out by default: the gate does not check them either.
 const TEST = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:^|\/)(?:__tests__|__mocks__)\//;
 const PY_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test|conftest)\.py$|(?:^|\/)tests?\//;
+// This gate's own broken examples, where layers.md has its tests copied: not the repo's code.
+const GATE_FIXTURES = /(?:^|\/)tests\/arch\/fixtures(?:\/|$)/;
 const PY_GENERATED = /_pb2(?:_grpc)?\.py$/;
 const FEW_FILES = 50; // "under about 50 files"
 const FEW_FOLDERS = 5; // "under about 5 folders that hold code" / "5 or more code folders"
@@ -454,11 +456,16 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
   const byRoot = new Map(); // source folder -> code files
   let testFilesLeftOut = 0;
   let skippedComponentFiles = 0;
+  let gateFixturesLeftOut = 0;
   let gitIgnoredLeftOut = 0;
   for (const m of json.modules) {
     if (m.coreModule || typeof m.source !== 'string') continue;
-    if (m.source.split('/').includes('node_modules') || ignored(m.source)) continue;
+    if (m.source.split('/').includes('node_modules')) continue;
     const root = rootOf(m.source, folders);
+    if (ignored(m.source)) {
+      if (root !== null && lang.code.test(m.source) && GATE_FIXTURES.test(m.source)) gateFixturesLeftOut++;
+      continue;
+    }
     if (root === null) continue;
     if (COMPONENT.test(m.source)) {
       skippedComponentFiles++;
@@ -577,6 +584,7 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
     onlyTests: { files: unused.length, lines: unused.reduce((n, f) => n + f.lines, 0), list: unused, named: found.filter((x) => x.namedIn), ...(alone.skipped > 0 ? { notJudged: alone.skipped } : {}), ...(alone.searched ? {} : { searched: false }) },
     gitIgnoredLeftOut,
     testFilesLeftOut,
+    gateFixturesLeftOut,
     skippedComponentFiles,
     unresolved: { local: { count: unresolvedLocal.length, examples: unresolvedLocal.slice(0, 5) }, nowhere: { count: nowhere.length, examples: nowhere.slice(0, 5) }, packages: unresolvedPackages },
     codeFolders: perDir.size,
@@ -1169,6 +1177,7 @@ function partText(r, whole) {
   else lines.push(`TS/JS files: ${r.files}${r.workspaces ? `; workspace packages: yes (${r.workspaces})` : '; workspace packages: none'}; Python files: ${whole.pythonFiles}`);
   if (r.unparsed?.count > 0) lines.push(`files that could not be parsed by Python ${r.unparsed.version} (lines counted roughly, imports not read): ${r.unparsed.count}, e.g. ${r.unparsed.examples.join(', ')}`);
   lines.push(`test files left out: ${r.testFilesLeftOut}${r.testFilesLeftOut > 0 ? ' (the gate does not check them; --with-tests counts them)' : ''}`);
+  if (r.gateFixturesLeftOut > 0) lines.push(`this gate's own test examples (tests/arch/fixtures) left out: ${plural(r.gateFixturesLeftOut, 'file')}`);
   if (r.skippedComponentFiles > 0) lines.push(`.vue/.svelte files not measured: ${r.skippedComponentFiles}`);
   lines.push(`local imports ${python ? 'whose file is not among those measured (left out, compiled, or made at build time)' : 'that could not be resolved'}: ${r.unresolved.local.count}${r.unresolved.packages > 0 ? ` (plus ${r.unresolved.packages} package subpath(s), left out)` : ''}`);
   for (const e of r.unresolved.local.examples) lines.push(`  ${e}`);
@@ -1228,10 +1237,11 @@ function main(argv) {
     return;
   }
   const hit = new Set();
+  const wantFixtures = opts.folders.some((f) => GATE_FIXTURES.test(f)); // asked for by name
   const ignored = (f) => {
     const p = opts.ignore.find((x) => f === x || f.startsWith(`${x}/`));
     if (p !== undefined) hit.add(p);
-    return p !== undefined;
+    return p !== undefined || (!wantFixtures && GATE_FIXTURES.test(f));
   };
   const seenPython = filesUnder('.', PYTHON.code, ignored);
   const jsFiles = opts.from !== null ? [] : opts.folders.flatMap((f) => filesUnder(f, CODE, ignored)).filter((f) => !JS.leaveOut.test(f));

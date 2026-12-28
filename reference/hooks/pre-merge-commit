@@ -3,7 +3,9 @@
 # branches that are each fine but violate together is refused (non-fast-forward merges).
 staged_all=$(git diff --cached --name-only --diff-filter=ACMRD)
 [ -z "$staged_all" ] && exit 0
+# >>> layer-gate (BLOCKING; shared with pre-commit) >>>
 layer_gate="$(dirname "$0")/layer-gate.sh"
 [ -f "$layer_gate" ] || { printf '\n\033[31mLayer check could not run: %s is missing — merge blocked\033[0m\n' "$layer_gate" >&2; exit 1; }
 . "$layer_gate"
+# <<< layer-gate <<<
 exit 0

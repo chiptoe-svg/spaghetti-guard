@@ -24,7 +24,7 @@ Cheapest, and often the largest gain. Run the suite once with a report per test 
 
 ## 2. Code that only its tests use
 
-Tests can keep dead code looking alive. `measure.mjs` lists files that only tests import, with everything only those use. Give it the test folder too, if that is a separate one: `measure.mjs src tests`.
+Tests can keep dead code looking alive. `measure.mjs` lists files that only tests import, with everything only those use. Give it the test folder too, if that is a separate one: `measure.mjs src tests`. (This gate's own broken examples, `tests/arch/fixtures`, are left out by itself; for others like them, `--ignore <path>`.)
 
 Before proposing to delete one, check what the import graph cannot see: a framework or a script that starts it by name, a string that builds its path, another package, and in a library the users. The script leaves out files that are named elsewhere in the repo and says so. Delete the file and its tests together, then measure again: removing one can uncover the next.
 

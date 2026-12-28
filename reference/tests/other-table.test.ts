@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installGateHooks } from './gate-hooks';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -34,7 +35,8 @@ function srcRepo() {
     git('add', f);
   };
   cpSync(FIXTURE, dir, { recursive: true });
-  for (const p of ['scripts/arch', '.githooks', '.dependency-cruiser.cjs']) cpSync(path.join(ROOT, p), path.join(dir, p), { recursive: true });
+  for (const p of ['scripts/arch', '.dependency-cruiser.cjs']) cpSync(path.join(ROOT, p), path.join(dir, p), { recursive: true });
+  installGateHooks(ROOT, dir);
   const layers = path.join(dir, 'scripts/arch/layers.cjs');
   const before = readFileSync(layers, 'utf8');
   // Pasted in, not required: the hook copies only the checker's own files out of the index.

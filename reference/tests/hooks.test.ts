@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { installGateHooks } from './gate-hooks';
 
 // These tests start git and node processes; under a parallel run they can pass vitest's 5 s default.
 vi.setConfig({ testTimeout: 30_000 });
@@ -25,7 +26,7 @@ function gatedRepo() {
   git('config', 'user.name', 't');
   git('config', 'commit.gpgsign', 'false');
   cpSync(path.join(ROOT, 'scripts/arch'), path.join(dir, 'scripts/arch'), { recursive: true });
-  cpSync(path.join(ROOT, '.githooks'), path.join(dir, '.githooks'), { recursive: true });
+  installGateHooks(ROOT, dir);
   cpSync(path.join(ROOT, '.dependency-cruiser.cjs'), path.join(dir, '.dependency-cruiser.cjs'));
   symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'));
   const files: Record<string, string> = {
