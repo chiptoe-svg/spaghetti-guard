@@ -87,7 +87,7 @@ How it behaves:
    - Make sure `core.hooksPath` points at the repo's hook folder for every clone (`"prepare": "git config core.hooksPath .githooks || true"`). **With `ignore-scripts=true` in `.npmrc` (or pnpm set to block scripts), `prepare` never runs and the gate is silently missing:** each clone then needs `git config core.hooksPath .githooks` once, by hand. Say so in the agent instructions. Check with `git config core.hooksPath`.
    - Copy `reference/hooks/layer-gate.sh` (the shared blocking check), `pre-merge-commit` and `pre-push` into the hook folder.
    - Insert the lines from `reference/hooks/pre-commit-snippet.sh` into the pre-commit hook, **before** any step that can `exit 0` early. They expect `staged_all=$(git diff --cached --name-only --diff-filter=ACMRD)` above them, so that deletions trigger the check.
-   - If a hook already exists, add these blocks to it rather than replacing it, **with their `# >>>` and `# <<<` marker lines**: the bundled tests take what stands between them, and leave the hook's other steps out. If there is no pre-commit hook, create one: `#!/bin/sh`, then the `staged_all=` line, then the snippet.
+   - If a hook already exists, add these blocks to it rather than replacing it, **with their `# >>>` and `# <<<` marker lines**: the bundled tests take what stands between them, and leave the hook's other steps out. Step 7 is what proves your hook reaches them. If there is no pre-commit hook, create one: `#!/bin/sh`, then the `staged_all=` line, then the snippet.
    - Make `pre-commit`, `pre-merge-commit` and `pre-push` executable (`chmod +x`). `layer-gate.sh` is sourced and does not need it.
    - Four places name the hook folder: `GATE_PATHS` and `GRAPH_FORBIDDEN` in `check-deps.mjs`, the `layer_machinery` pattern in `layer-gate.sh`, and `HOOKS` in `tests/arch/gate-hooks.ts`. They match `.githooks/` and `.husky/`; for any other folder, change all four, or the "machinery changed" notice misses your hook files. The hooks are safe under `sh -e` (husky's runner).
    - With husky or lefthook, call the same scripts from their config.
@@ -103,7 +103,9 @@ How it behaves:
 7. **Red-proof the live gate:**
    - Add one upward import in a new file, stage it, and run `git commit`. It must be refused, naming the rule and the file.
    - Then try an import of a file outside the roots; it must be refused too.
-   - Remove both.
+   - Commit the violation on a throwaway branch with `--no-verify` and run `git push --dry-run origin HEAD`. It must be refused as well (a dry run calls the hook and sends nothing). If it is not, look for an earlier step in `pre-push` that reads standard input: git hands the pushed branches over there, once.
+   - Remove all of it.
+   - Do this again after changing a hook file: the bundled tests check the gate's block, not whether your hook gets to it.
    - A commit touching only docs should not run the check.
 8. **Add a short "Layers" section to the repo's agent instructions** (CLAUDE.md):
    - the table's location;

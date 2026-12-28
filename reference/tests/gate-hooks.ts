@@ -1,6 +1,7 @@
 // Puts the gate's own hook code into a temp repo. The repo that runs these tests may do more in its
 // hooks (a linter, a formatter) that cannot work in a temp repo, so only what stands between the
-// gate's markers is taken, from the repo's real hooks: a bad copy still fails the tests.
+// gate's markers is taken, from the repo's real hooks. So the tests do not show that git reaches the
+// block in the real hook; layers.md, Setup, says how to prove that by hand.
 import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -16,8 +17,15 @@ function block(root: string, hook: string, name: string) {
   const endMark = `# <<< ${name} <<<`;
   const end = text.indexOf(endMark, from);
   if (from < 0 || end < 0) throw new Error(`${HOOKS}/${hook} has no block "# >>> ${name} … ${endMark}": copy it again, markers included`);
-  // Two slips that would leave the block in place and the gate off.
-  if (name === 'layer-gate' && !/^\s*staged_all=/m.test(text.slice(0, from))) throw new Error(`${HOOKS}/${hook} does not set staged_all above the layer-gate block: the gate would see no staged files and pass`);
+  // Slips that leave the block in place and the gate off, or half off.
+  const above = text.slice(0, from);
+  if (name === 'layer-gate' && !/^[^#\n]*\bstaged_all=/m.test(above)) {
+    const cost = hook === 'pre-commit' ? 'changes to the gate itself would go unannounced' : 'the gate would see no staged files and pass';
+    throw new Error(`${HOOKS}/${hook} does not set staged_all above the layer-gate block: ${cost}`);
+  }
+  // Only the certain case: a bare exit with nothing opened before it.
+  const stop = above.search(/^exit\b/m);
+  if (stop >= 0 && !/^\s*(?:if|case|for|while|until)\b|[{(]\s*$|<</m.test(above.slice(0, stop))) throw new Error(`${HOOKS}/${hook} ends before the ${name} block: move the block above the exit`);
   if (HOOKS === '.githooks' && process.platform !== 'win32' && !(statSync(file).mode & 0o100)) throw new Error(`${HOOKS}/${hook} is not executable, so git skips it: chmod +x`);
   return `${text.slice(from, end + endMark.length)}\n`;
 }

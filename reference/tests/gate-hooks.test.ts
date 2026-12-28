@@ -1,4 +1,4 @@
-// The helper that hands the repo's hooks to the other tests must not hide a bad copy of them.
+// The helper that hands the repo's hooks to the other tests says so when a copy is plainly wrong.
 import { chmodSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -38,8 +38,19 @@ describe('gate-hooks.ts', () => {
       expect(() => installGateHooks(repoWith(hook, () => '#!/bin/sh\nexit 0\n'), temp()), hook).toThrow(`${hook} has no block`);
     }
   });
-  it('refuses a pre-commit that never sets staged_all', () => {
-    expect(() => installGateHooks(repoWith('pre-commit', (t) => t.replace(/^staged_all=.*\n/m, '')), temp())).toThrow('does not set staged_all');
+  it('refuses a hook that never sets staged_all', () => {
+    for (const hook of ['pre-commit', 'pre-merge-commit']) {
+      expect(() => installGateHooks(repoWith(hook, (t) => t.replace(/^staged_all=.*\n/m, '# staged_all=\n')), temp()), hook).toThrow('does not set staged_all');
+    }
+  });
+  it.each(['export staged_all=$(x)', 'readonly staged_all=$(x)', 'if true; then staged_all=$(x); fi', 'cd . && staged_all=$(x)'])('accepts %s', (line) => {
+    expect(() => installGateHooks(repoWith('pre-commit', (t) => t.replace(/^staged_all=.*\n/m, () => `${line}\n`)), temp())).not.toThrow();
+  });
+  it('refuses a hook that always ends before the block, and accepts one that ends there only sometimes', () => {
+    const above = (lines: string) => repoWith('pre-commit', (t) => t.replace(/^(#!.*\n)/, (first) => first + lines));
+    expect(() => installGateHooks(above('echo done\nexit 0\n'), temp())).toThrow('ends before the layer-gate block');
+    expect(() => installGateHooks(above('if [ -n "$CI" ]; then\nexit 0\nfi\n'), temp())).not.toThrow();
+    expect(() => installGateHooks(above('[ -n "$CI" ] && exit 0\n'), temp())).not.toThrow();
   });
   it.skipIf(process.platform === 'win32' || HOOKS !== '.githooks')('refuses a hook git would skip', () => {
     const dir = repoWith('pre-push', (t) => t);

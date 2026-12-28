@@ -4,7 +4,7 @@
 
 From the first copy of v1.11 into a repo that runs the layer gate (#18):
 - **`measure.mjs src tests`** left the pick `undecided` in a repo with the gate, because of the gate's own broken test examples. `tests/arch/fixtures` is now left out, and a line says so. Other folders called `fixtures` still count: many hold real test helpers.
-- **The bundled tests** copied the repo's whole hook folder, so they failed wherever a hook also runs something else (a linter, for example). They now take only the gate's marked block from each hook, and say so when a block is missing, when `staged_all` is not set above it, or when git would skip the hook.
+- **The bundled tests** copied the repo's whole hook folder, so they failed wherever a hook also runs something else (a linter, for example). They now take only the gate's marked block from each hook, and say so when a block is missing, when `staged_all` is not set above it, when the hook plainly ends before it, or when git would skip the hook. They no longer show that your own hook reaches the block: `layers.md`, Setup, step 7 proves that by hand, now for a push too.
 
 **If you use the layer gate:** copy `reference/tests/` again (`gate-hooks.ts` is new) and `hooks/pre-merge-commit`, which now has the `# >>>` and `# <<<` marker lines. If you merged it into a hook of your own, add those two lines. The gate itself did not change.
 
