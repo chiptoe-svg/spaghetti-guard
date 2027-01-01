@@ -20,8 +20,8 @@
 | 6 | "Where things go" section for agents | v1.10, optional |
 | 7 | Trend report | v1.13 |
 | 3 | Copy detection | v1.12, as a report |
-| 4 | Dead code | v1.11 for files only tests import; the rest later, as a report |
-| 5 | Restructuring plan for flat repos | its own project |
+| 4 | Dead code | v1.11 for files only tests import; the rest parked |
+| 5 | Restructuring plan for flat repos | parked |
 
 Python (#5): the measuring step reads it since v1.9.1, the limits since v1.10.
 
@@ -64,7 +64,9 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 - **Nine trials** (#19 to #26 and NanoClaw): about a quarter of the listed copies were worth merging, and the real bugs all came from the second step. Results in `duplicates.md`.
 - **Asked for and not built:** a saved list of copies to leave alone, a tier for copies that differ in one token, printing a function's code by name, and leaving out test data folders (use `--ignore`). Each came up once or twice; build one when it keeps coming up.
 
-## 4. Dead code (later, as a report)
+## 4. Dead code (parked 2027-01-01)
+
+**Why parked:** a quick check on NanoClaw (956 files) found 56 that nothing imports, and 8 of those are not named anywhere else either: 7 look like scripts run by hand, and 1 is a type kept on purpose. **Take it up again** when two or three repos report dead files that the present check missed.
 
 [knip](https://knip.dev) for unused files, exports and dependencies.
 
@@ -82,7 +84,9 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 - **Tried on** NanoClaw's history: over three months (416 commits), long files went from 15 to 21 and copied functions from 25 to 46, in about 9 seconds. It named one pair of copies that had drifted apart; read by hand, it was a real fix that had reached only one of them.
 - **Still open:** whether owners run it, and whether the sizes of change worth a line are right (20 lines for a file, 10 for a function: judgment).
 
-## 5. Restructuring plan for flat repos (its own project)
+## 5. Restructuring plan for flat repos (parked 2027-01-01)
+
+**Why parked:** none of the eight trials of v1.12 asked for it, and in the flat repo that started this, splitting the long files is what helped. **Take it up again** when a flat repo is still hard to find your way in after that.
 
 When most files sit in one folder, propose folders from the import graph, then move files in small steps.
 
