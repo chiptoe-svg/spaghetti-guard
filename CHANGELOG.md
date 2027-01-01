@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.14 (2027-01-01)
+
+**"Full checkup"** in `SKILL.md`: one request that runs the measuring step and the trend, names at most three things worth fixing after reading the code behind them, and offers the duplicate search and the test audit only when something points to them. Docs only; nothing to copy again.
+
 ## v1.13.2 (2027-01-01)
 
 **For any coding agent, not only Claude Code.** Docs only; nothing to copy again. The commands in `SKILL.md` no longer name Claude's folder, the README says how to install for Codex and Cursor, and the guides name `AGENTS.md` and `GEMINI.md` next to `CLAUDE.md`. The scripts never depended on Claude. So far the skill has only been tried with Claude; reports from other agents are welcome.

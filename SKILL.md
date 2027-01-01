@@ -1,6 +1,6 @@
 ---
 name: spaghetti-guard
-description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code, with a tangled import graph (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when a file or function has grown too long and needs splitting, when a test suite has grown slow or full of tests that may not be needed, when the same function or helper seems to be written more than once (duplicate code), when asked what got better or worse in the code since last month or the last release, when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
+description: Use when a TypeScript, JavaScript or Python codebase has turned into spaghetti code, with a tangled import graph (folders or modules importing each other in loops, a database or core layer importing feature or UI code), when a file or function has grown too long and needs splitting, when a test suite has grown slow or full of tests that may not be needed, when the same function or helper seems to be written more than once (duplicate code), when asked for a full checkup of a codebase, or what got better or worse in it since last month or the last release, when deciding whether and how to enforce layers or block circular imports (dependency-cruiser, import-linter, a pre-commit import check, a baseline or ratchet of known violations), when cleaning up existing layer violations or module loops, or when working in a repo that has this gate and a commit is blocked, a file is renamed, or a new top-level folder or module is added.
 ---
 
 # Spaghetti guard
@@ -9,6 +9,7 @@ Three kinds of mess build up in fast-written code: imports that run in every dir
 
 | Job | Where |
 |---|---|
+| "Full checkup": everything quick in one report, then offer the rest | this file, "Full checkup" |
 | Decide what, if anything, to do (start here, and come back to it) | this file, "Step 0: measure, then pick" |
 | Break up a file or function that has grown too long | [splitting.md](splitting.md) |
 | Untangle existing import loops and upward imports | [cleanup.md](cleanup.md) |
@@ -20,6 +21,25 @@ Three kinds of mess build up in fast-written code: imports that run in every dir
 | Write code in a repo that has the gate, or get unblocked | this file, "When the check blocks you" |
 
 The lighter guards (one lint rule, circular imports, import-linter) are in this file, below the pick table. Fixing comes before guarding: a check keeps a clean repo clean, but it does not clean one.
+
+## Full checkup
+
+For "do a full checkup", or any request to check a repo that names nothing in particular. **It reports; it changes and installs nothing.**
+
+1. **Run the two quick ones:** `measure.mjs` ("Step 0" below) and `trend.mjs --since "1 month ago"` ("Again, later" below), with the same source folders. When the report shows fewer than about 100 commits since then, go back three months instead: in a quiet repo a month is too short to show anything (on one repo it missed the best find, which was six weeks old). If the repo is younger than that or the clone is shallow, use the last release or the oldest commit that works, or leave the trend out and say so.
+2. **Choose at most three things worth fixing,** in this order, and leave out what does not apply:
+   1. copies that drifted apart, once you have read the commit and the other copy really lacks something;
+   2. an import loop that is new since then, or loops that count toward a pick;
+   3. the long file that keeps changing, more so if it is still growing;
+   4. copies worth merging: a shared version exists, or one file already imports the other;
+   5. files only tests use.
+3. **Open the code behind each one before you name it.** The numbers are leads. Drop what turns out to be fine, and say that you looked.
+4. **Report in one page:** how the repo is doing in a sentence, the three things (what, where, why it matters here, roughly how much work), what got better, and the pick from Step 0 if it is not "none". "Nothing needs fixing" is a good answer; do not fill up to three.
+5. **Then offer the slow ones, only where something points to them,** with the reason and the time, and wait for a yes:
+   - [duplicates.md](duplicates.md), section 2 (about half an hour an area): when there are many copies, when they are growing, when copies have drifted, or when several sessions write helpers in the same folders;
+   - [tests.md](tests.md) (an hour or more): when the suite is slow, when files only tests use turned up, or when tests are added with every change and never removed.
+
+   When nothing points to them, say that they exist and that you would skip them.
 
 ## Step 0: measure, then pick
 

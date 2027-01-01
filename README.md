@@ -2,11 +2,25 @@
 
 An [agent skill](https://agentskills.io) for codebases that are turning into spaghetti code, or that you want to keep clean. It does two things. **It checks:** it measures the mess, names the files, loops and copied functions that cost you most, says what got worse since last time, and guides cleaning them up in small safe steps. **And it can guard:** where a rule is worth holding, it installs git hooks or a lint rule that stop new mess at commit. Every repo can use the check; only some need a guard.
 
-- **Start with the check,** before a large feature or once a month: ask your coding agent to "check this repo with spaghetti-guard".
+- **Start with the check,** before a large feature or once a month: ask your coding agent to "do a full checkup of this repo with spaghetti-guard". It changes nothing.
 - **For any coding agent that reads `SKILL.md`,** such as Claude Code, Codex or Cursor. The scripts are plain Node and Python, so you can also run them by hand. So far it has only been tried with Claude Code; reports from other agents are welcome.
 - **It reports and proposes.** Nothing is changed or installed without your yes, and "nothing needed" is an answer it can give.
 - **Install a guard** when the check points to one and you want to be held to it.
 - **How it was tested:** the reports from trying it on real repos are public issues, with their problems as well as their finds: [trial reports](https://github.com/chiptoe-svg/spaghetti-guard/issues?q=label%3A%22trial+report%22).
+
+## Full checkup
+
+Ask for one thing: **"do a full checkup of this repo with spaghetti-guard"**.
+
+| | What it looks at | When |
+|---|---|---|
+| **Measure** | Long files and functions, import loops, copied functions, files only tests use, database access all over | Always |
+| **Trend** | What got worse or better since last month, copies that drifted apart first | Always |
+| **Duplicate search** | The same job, written differently | Slower, so offered only when something points to it |
+| **Test audit** | Slow, useless and missing tests | Slower, so offered only when something points to it |
+| **Guard** | Keeps a rule from being broken again | Offered when the repo has a rule worth holding |
+
+You get a one-page report with at most three things worth fixing, each checked in the code first. "Nothing needs fixing" is a real answer. Each part can also be asked for on its own; the sections below say what it does.
 
 ## Two kinds of spaghetti
 
