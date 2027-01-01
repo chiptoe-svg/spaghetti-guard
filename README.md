@@ -48,7 +48,7 @@ The skill measures the repo first, then offers the lightest guard that catches t
 
 ## Files that only grow
 
-In many AI-written apps the mess is not the imports. It is a few files that only ever get longer. The measuring step (TypeScript, JavaScript and Python) lists the longest files and functions and how often each changes, so you know which one is worth splitting: the long file that changes all the time, not the long file nobody touches.
+Sometimes the mess is not the imports but a few files that only ever get longer. The measuring step (TypeScript, JavaScript and Python) lists the longest files and functions and how often each changes, so you know which one is worth splitting: the long file that changes all the time, not the long file nobody touches.
 
 `splitting.md` is the step-by-step guide: map the file, find the groups that belong together, move them out one at a time without changing what the program does, and know when to stop.
 
