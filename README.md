@@ -44,7 +44,7 @@ Agents add tests with almost every change, and nothing pushes them to remove any
 
 ## The same helper, written again
 
-Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. It has you run them side by side on awkward input and look at where they disagree. Ask your agent to "look for duplicate functions with spaghetti-guard"; plan on about half an hour for one area.
+Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. It has you run them side by side on awkward input and look at where they disagree. Ask your agent to "look for duplicate functions with spaghetti-guard".
 
 ## Is it getting better or worse?
 
