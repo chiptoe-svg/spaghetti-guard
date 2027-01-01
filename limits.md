@@ -1,6 +1,6 @@
 # Limits: package boundaries, and size if you ask for it
 
-**An extra, not a next step.** Use it when there is one clear-cut rule the owner wants held on every commit, usually "only this folder talks to the database". With only that rule and a linter in place, "One rule" in [SKILL.md](SKILL.md) is lighter; take this when the list of today's violations must not grow, or the repo has both JavaScript and Python.
+**A guard you can install, not a step everyone takes.** Use it when there is one clear-cut rule the owner wants held on every commit, usually "only this folder talks to the database". With only that rule and a linter in place, "One rule" in [SKILL.md](SKILL.md) is lighter; take this when the list of today's violations must not grow, or the repo has both JavaScript and Python.
 
 **Leave size out unless the owner asks for it.** Size is better read from `measure.mjs` now and then: on every commit it fired on a third to a half of all changes until the big files were split, and after that there was little left to guard. A trial of the warnings found no repo that suited it (#12), so whether agents act on them is not known.
 

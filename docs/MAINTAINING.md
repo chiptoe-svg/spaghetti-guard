@@ -4,7 +4,7 @@ For whoever develops this skill next. Working rules are in `CLAUDE.md`; this pag
 
 ## Where things are
 
-- Releases are git tags (`v1.0` … `v1.9.1`); `CHANGELOG.md` says what each changed.
+- Releases are git tags (`v1.0` onward); `CHANGELOG.md` says what each changed. v1.9.1 and v1.10.1 have no tag of their own: they went out with v1.10 and v1.11.
 - The skill is installed on a machine as a clone at `~/.claude/skills/spaghetti-guard`, pinned to the latest tag. Develop in a separate clone, never in the installed one.
 - The first adopting repo (a single-package Next.js app, the "live install" in the docs) runs the full gate and is the main test bed. Adopting repos copy `reference/` at a tag and report problems as GitHub issues here.
 
@@ -13,6 +13,8 @@ For whoever develops this skill next. Working rules are in `CLAUDE.md`; this pag
 Built as a layer + module-loop gate for that first repo: dependency-cruiser rules, shrink-only baselines, a snapshot of the git index, and pre-commit / pre-merge-commit / pre-push hooks. Two adversarial reviews hardened it (v1.0). v1.4 added the Mermaid layer graph and the shortest-chain loop message. A prior-art survey of about 40 tools found none doing the whole job; dependency-cruiser's own shrink-only baseline was tested and rejected (it lets growth through, drops a renamed file's entries, and silently creates a missing baseline). Trials on four other repos (a flat-src TS app, a small `node --test` app, a Python service, a small Python repo with a subprocess boundary) adopted nothing, so v1.6 made the skill start with "measure, then pick" (none / one rule / cycles / layers / Python via import-linter), with each recommended config tested. v1.7 added `reference/measure.mjs` (Step 0 with no layer table), type-only counts, package-manager-neutral messages, `.husky/` support and `sh -e` safe hooks. In the first repo the gate took module loops from 178 to 0 and upward imports from 62 to 1.
 
 v1.8 made the repo self-contained: `npm test` runs `dev/test.mjs`, which builds an adopting repo's layout from `reference/` in a temp folder and runs the shipped tests there unmodified, so they also check the copy steps in layers.md. `reference/tests/fixtures/src-app` is a second repo with its own layer table.
+
+v1.9 added the longest files and how often they change to the measuring step, and `splitting.md`. v1.9.1 taught the measuring step Python. v1.10 added the second guard, `limits.mjs` (package boundaries, optional size limits, a level per rule, a forecast and a log), after trials in which blocking on size refused a third to two thirds of all changes. In the trial of that guard (#12) no repo turned out to suit it, so v1.11 put the check first, corrected several picks, and added `tests.md` and the list of files only tests import. v1.11.1 fixed what the first copy of v1.11 ran into (#18). v1.11.2 made the docs say plainly that there are guards to install, which v1.11 had played down too far.
 
 ## Decided, with reasons (reopen only with new evidence)
 

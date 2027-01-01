@@ -2,11 +2,11 @@
 
 ## Direction (2026-12-27)
 
-**A check you run now and then. Hooks are an extra, for clear-cut rules that seldom fire.**
+**A check for every repo, run now and then, and guards to install where a clear-cut rule is worth holding.**
 
 - **What the trials showed** (#1, #6, #12 to #15, #17): every repo got something from the measuring step and the splitting guide, and none was a good subject for a guard that warns about size. The first repo still uses the import gate, which fits it.
 - **So the work goes into the check:** right advice first (v1.11), then a comparison with the last run.
-- **The guard (`limits.md`) stays as it is.** Fixes, yes; new features only when a repo that uses it needs one. Size limits are out of its sample settings.
+- **The guards (`layers.md`, `limits.md`) stay as they are.** Fixes, yes; new features only when a repo that uses it needs one. Size limits are out of its sample settings.
 - **What we do not know:** nobody has worked with v1.10's warnings, so whether agents act on them is open. All trial repos belong to one owner, and the reports were written by Claude sessions.
 
 ## The seven suggestions of issue #4
@@ -44,7 +44,7 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 - **Pros:** data, network and secrets access stay in one place, with no layer table. The message says which folder to use.
 - **Cons:** someone has to choose the folders. An app with no such folder starts with a long list.
 - **Challenges:** wrappers hide access: once `src/db` exports a raw connection, anyone can use it. SDKs make network calls without `fetch`, so each must be named. In the trial `better-sqlite3` was imported in 9 folders and `process.env` was read in 62 files (`src` and `setup`), so start with one boundary, not three.
-- **Settle in the trial:** which boundary pays first? Is `process.env` too noisy in command-line tools? (First answer, from one app: yes.)
+- **Still open:** which boundary pays first? Is `process.env` too noisy in command-line tools? (First answer, from one app: yes.)
 
 ## 6. "Where things go" for agents (v1.10)
 
@@ -53,7 +53,7 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 - **Pros:** the agent knows the rules before it writes, which costs less than a blocked commit. Generated, so it cannot disagree with the check: a stale section blocks the commit.
 - **Cons:** it takes room in a file every session reads. It is only as good as the `places` the owner writes.
 - **Challenges:** whether it changes what agents do is unproven.
-- **Settle in the trial:** are there fewer blocked commits with the section than without?
+- **Still open:** are there fewer blocked commits with the section than without?
 
 ## 3. Copy detection (later, as a report)
 

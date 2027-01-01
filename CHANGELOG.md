@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.11.2 (2027-01-01)
+
+Docs only; nothing to copy again. The README and `SKILL.md` said this is "a check, not a gate you install". That was wrong: there are guards to install, and they now say which, for what repo, and how. The advice has not changed: check first, and install a guard only where the check points to one. Also brought up to date: the list of what is in the box, the history in `docs/MAINTAINING.md`, and the roadmap.
+
 ## v1.11.1 (2026-12-27)
 
 From the first copy of v1.11 into a repo that runs the layer gate (#18):

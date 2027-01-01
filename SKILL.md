@@ -5,7 +5,7 @@ description: Use when a TypeScript, JavaScript or Python codebase has turned int
 
 # Spaghetti guard
 
-Two kinds of mess build up in fast-written code: imports that run in every direction, and files that only ever get longer. **This is a check you run now and then, not something you install.** Measure, split the long file that keeps changing, break the loops that matter, and measure again in a month or before a large feature. **Most repos need no hook.** Hooks are an extra for clear-cut rules that seldom fire, such as "only this folder talks to the database"; do not install one because it is there.
+Two kinds of mess build up in fast-written code: imports that run in every direction, and files that only ever get longer. This skill has a check and guards. **The check is for every repo:** measure, split the long file that keeps changing, break the loops that matter, and measure again in a month or before a large feature. **The guards are for some repos:** hooks or a lint rule that hold a clear-cut rule on every commit, such as "only this folder talks to the database" or a full table of layers. Offer one when the measurement points to it and install it on the owner's yes. Most repos need none; do not install one because it is there.
 
 | Job | Where |
 |---|---|
@@ -13,11 +13,11 @@ Two kinds of mess build up in fast-written code: imports that run in every direc
 | Break up a file or function that has grown too long | [splitting.md](splitting.md) |
 | Untangle existing import loops and upward imports | [cleanup.md](cleanup.md) |
 | Find slow, useless and missing tests, and code only tests use | [tests.md](tests.md) |
-| Extra: the full layer gate, if that was the pick and the owner wants it | [layers.md](layers.md) |
-| Extra: keep a package in one folder on every commit; JS, TS and Python | [limits.md](limits.md) |
+| Guard: the full layer gate, if that was the pick and the owner wants it | [layers.md](layers.md) |
+| Guard: keep a package in one folder on every commit; JS, TS and Python | [limits.md](limits.md) |
 | Write code in a repo that has the gate, or get unblocked | this file, "When the check blocks you" |
 
-Fixing comes before guarding: a check keeps a clean repo clean, but it does not clean one.
+The lighter guards (one lint rule, circular imports, import-linter) are in this file, below the pick table. Fixing comes before guarding: a check keeps a clean repo clean, but it does not clean one.
 
 ## Step 0: measure, then pick
 
@@ -38,7 +38,7 @@ The `also:` line comes on top of the pick, **none** included:
 - **database access** in several places: "One rule" below can keep it in one.
 - **nothing pressing:** only long functions. Read them; a list of routes or a page template is fine as it is.
 
-Read its output with three cautions:
+Read its output with these cautions:
 - **`pick: undecided`** means do not install anything yet: either local imports did not resolve (pass `--ts-config` or fix the paths and measure again), or no row fits and the owner must name the upward imports worth stopping.
 - **Its folder loops are a pre-table estimate.** It groups by the first folder under each source folder; a gate with a layer table that splits folders (`lib/ai/agent` apart from `lib/ai`) will find fewer or different loops. Use it to choose a pick and to see where the tangle is, not as the gate's count.
 - **Loops it calls usually harmless** are closed only by a lazy `import()`, or in Python by an import inside a function: normally everything is loaded before that line runs. They do not count toward the pick. It checks for the exceptions it can see (`await import()` outside any function; a Python function that its own file calls by name while loading), not for a call from another file.
@@ -171,7 +171,7 @@ Run `lint-imports` in the pre-commit hook; it exits non-zero on a broken contrac
 
 ## When the check blocks you
 
-For a repo that has the layer gate. The rule: an import may target its own layer or a lower one, never a higher one, and modules may not import each other in a loop. The layer table is `TABLE` in `scripts/arch/layers.cjs`; [layers.md](layers.md) has the rest.
+For a repo that has the layer gate. (`file-too-long`, `function-too-long`, `boundary` or `list grown` comes from the limits: see "When it speaks" in [limits.md](limits.md).) The rule: an import may target its own layer or a lower one, never a higher one, and modules may not import each other in a loop. The layer table is `TABLE` in `scripts/arch/layers.cjs`; [layers.md](layers.md) has the rest.
 
 The message names the rule and the import.
 

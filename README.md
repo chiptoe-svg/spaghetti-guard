@@ -1,10 +1,10 @@
 # spaghetti-guard
 
-A Claude Code skill for codebases that have turned into spaghetti, written with AI agents or not. **It is a check you run now and then, not a gate you install.** It measures the mess, names the one or two files or loops that cost you most, and guides cleaning them up in small safe steps.
+A Claude Code skill for codebases that have turned into spaghetti, written with AI agents or not. It does two things. **It checks:** it measures the mess, names the one or two files or loops that cost you most, and guides cleaning them up in small safe steps. **And it can guard:** where a rule is worth holding, it installs git hooks or a lint rule that stop new mess at commit. Every repo can use the check; only some need a guard.
 
-- **Run it** before a large feature, or once a month: ask Claude to "check this repo with spaghetti-guard".
+- **Start with the check,** before a large feature or once a month: ask Claude to "check this repo with spaghetti-guard".
 - **It reports and proposes.** Nothing is changed or installed without your yes, and "nothing needed" is a common answer.
-- **Hooks are an extra**, for clear-cut rules that seldom fire. In the trials the check and the splitting guide did the good; most repos needed no hook.
+- **Install a guard** when the check points to one and you want to be held to it. In the trials most repos needed none. The one that took the full guard still runs it: with the cleanup guide, its loops between modules went from 178 to 0 and its upward imports from 62 to 1.
 
 ## Two kinds of spaghetti
 
@@ -15,16 +15,17 @@ A Claude Code skill for codebases that have turned into spaghetti, written with 
 | **What it looks like** | Files and folders import each other in every direction. The database code reaches up into a feature, a feature reaches into the screens, and two areas each need the other. | One function is hundreds of lines long, with `if` inside `if` five levels deep, callbacks inside callbacks, and shared variables changed from anywhere. |
 | **Why it hurts** | Nothing can be changed, tested or reused alone, because everything drags everything else along. | The function is hard to read and hard to test, and a fix in one branch breaks another. |
 | **Is it clear-cut?** | Yes. Each import either breaks the rules or it doesn't, so a check can block it. | No. Whether a function is "too complex" is a judgment call: a long function can be clear, and a short one can be a mess. |
-| **Tool** | This skill: measure, clean up, and a check where it is worth it. | This skill finds long files and functions and guides splitting them (`splitting.md`). For a standing check, ESLint's own rules (below). |
+| **Tool** | This skill: measure, clean up, and a guard where it is worth it. | This skill finds long files and functions and guides splitting them (`splitting.md`). For a standing check, size limits (`limits.md`, off unless you ask for them) or ESLint's own rules (below). |
 
-## First: is it worth it here?
+## Which guard, if any
 
-The full guard below earns its keep in a single-package app with real layers (data, services, features, screens). In other repos it is overhead. So the skill starts by measuring the repo and picking the lightest check that catches the tangles it actually has:
+The skill measures the repo first, then offers the lightest guard that catches the tangles it actually has. The full guard earns its keep in a single-package app with real layers (data, services, features, screens); elsewhere it is overhead.
 
-| Repo | What the skill sets up |
+| Repo | What the skill offers to install |
 |---|---|
 | Tiny, no circles; a monorepo; or a boundary that is a process call, not an import | Nothing (it says why) |
 | One boundary that must hold ("core never imports ui") | One stock lint rule |
+| One package that only one folder may use ("only `src/db` talks to the database") | The same lint rule, or the lighter guard in `limits.md` when today's exceptions must not grow or the repo mixes JavaScript and Python |
 | Flat or small, with circular imports between files | dependency-cruiser's stock circular-import rule, with today's circles grandfathered |
 | Python with layers or an import loop | import-linter's layer and loop contracts, with today's violations grandfathered |
 | Single-package TS/JS with real layers | The full guard below |
@@ -39,7 +40,7 @@ In many AI-written apps the mess is not the imports. It is a few files that only
 
 Agents add tests with almost every change, and nothing pushes them to remove any. `tests.md` is a guide for an audit: where the time goes, code that only its own tests keep alive, tests that cannot fail, and, by breaking the code on purpose, faults that no test notices. In the first two audits few tests were useless; the bigger finds were slow setup, dead code and missing tests.
 
-## An extra: what the full guard does (spaghetti between files)
+## What the full guard does (spaghetti between files)
 
 1. **Puts the code in floors, like a building.** For example: 0 basic types and rules, 1 database, 2 outside services, 3 features, 4 screens. Code may use its own floor or the floors below, never a floor above. Separate areas also may not depend on each other in a circle, where A needs B and B needs A. You decide the floors once, in one table.
 2. **Puts a guard at the door.** A check runs on every commit, merge and push. It refuses a change that adds an upward import or a circle, names the import, and says how to fix it: move the shared code down a floor, or pass the dependency in from above. The check catches imports that try to route around it, through test files, folders it doesn't scan, or paths it can't resolve. It also catches renames, and edits left behind by other sessions.
@@ -90,7 +91,7 @@ Because these are judgment calls, turn them on as **warnings** at first, and tun
 - **ESLint bulk suppressions** (built into recent ESLint 9 releases: `eslint --suppress-rule complexity`) record today's count of violations per rule per file in `eslint-suppressions.json`. A file whose count goes up fails, and entries that are no longer needed fail until pruned.
 - **eslint-seatbelt** does the same with a line-per-entry file that merges more easily, and freezes the counts in CI.
 
-Both count per file, not per function, so a new complex function can hide behind an old one that was fixed in the same file. Neither checks whether the list itself was edited to grow. This skill does not set these up.
+Both count per file, not per function, so a new complex function can hide behind an old one that was fixed in the same file. Neither checks whether the list itself was edited to grow. This skill does not set these complexity rules up; it uses the same suppressions list only when you freeze the violations of one import rule (`SKILL.md`, "One rule").
 
 ## Related tools (spaghetti between files)
 
@@ -118,17 +119,23 @@ Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruis
 - `tests.md`: how to audit a test suite: slow, useless and missing tests.
 - `limits.md`: an optional, lighter guard: packages that only one folder may import, for TypeScript, JavaScript and Python. Size limits can be added. Each rule blocks or only warns, as you choose.
 - `cleanup.md`: how to remove the existing exceptions safely, cheapest first.
-- `reference/`: the working implementation to copy into a repo. It includes the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), the git hooks (a pre-commit snippet, pre-merge-commit and pre-push), a layer graph generator (`pnpm lint:deps --graph`), the table-free measure script for Step 0 (`measure.mjs`, with `measure_python.py` for Python) and its tests.
+- `reference/`: the working implementation to copy into a repo. It includes:
+  - the measuring script (`measure.mjs`, with `measure_python.py` for Python);
+  - the full guard: the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), its git hooks (a pre-commit snippet, pre-merge-commit and pre-push) and a layer graph generator (`pnpm lint:deps --graph`);
+  - the lighter guard: `limits.mjs`, its hook script `limits-gate.sh` and sample settings;
+  - the tests.
 
-The full guard supports single-package TypeScript or JavaScript repos; in a monorepo with workspace packages the hook refuses to run rather than guess. Python repos get import-linter, flat repos the circular-import rule, and tiny repos nothing (see "First: is it worth it here?").
+The full guard supports single-package TypeScript or JavaScript repos; in a monorepo with workspace packages the hook refuses to run rather than guess. The lighter guard works on flat repos and on Python, and has not been tried on a monorepo. "Which guard, if any" says what fits where.
 
 ## Install
 
-Clone into the skills folder:
+**The skill,** once per machine. Clone it into the skills folder:
 
 ```sh
 git clone https://github.com/chiptoe-svg/spaghetti-guard.git ~/.claude/skills/spaghetti-guard
 ```
+
+**A guard,** per repo and only if you want one. Ask Claude to "check this repo with spaghetti-guard", look at the pick, and say yes to installing it. The steps it follows are in `SKILL.md` (one rule, circular imports, Python), `limits.md` (the lighter guard) and `layers.md` (the full guard).
 
 ## Versions
 
