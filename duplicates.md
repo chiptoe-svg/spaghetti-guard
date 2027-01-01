@@ -6,13 +6,15 @@ Work down the list and stop when it stops paying.
 
 ## 1. Copies
 
-`measure.mjs` lists them under "same function in more than one place" (all of them in `--json`, under `duplicates`). It compares whole functions and leaves out formatting, comments, type annotations and the names of a function's own variables. Names from outside must be the same, so functions that differ in the helper they call or the table they read are not listed. Small ones are left out unless there are four or more.
+`measure.mjs` lists them under "same function in more than one place" (all of them in `--json`, under `duplicates`). It reads TypeScript, JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) and Python; not `.vue` or `.svelte`. It compares whole functions that have a name, and leaves out formatting, comments, type annotations and the names of a function's own variables. Names from outside must be the same, so functions that differ in the helper they call or the table they read are not listed. Short ones, of about one line, are listed only when there are four or more, and the very shortest never.
+
+**A plain JavaScript repo without `typescript`:** the script needs it to read functions, and says so when it finds none. Run `npm ci --ignore-scripts` in the skill's own folder; nothing has to be installed in the repo.
 
 Same text is not always same meaning. Look up every name the function takes from outside: two files can each have their own `read` or `LIMIT`.
 
 ## 2. The same job, written differently
 
-No text comparison finds these. In the trial below it found none of the nine. One folder or area at a time:
+No text comparison finds these. In the trial below step 1 found none of the nine. One folder or area at a time:
 
 1. **List the functions:** `node ~/.claude/skills/spaghetti-guard/reference/measure.mjs --functions <folders>`. Names and arguments only, so about 2,500 functions fit in 100 KB.
 2. **Group them by the job they seem to do.** Look for the same verb and thing under different names (`openBrowser`, `openUrl`, `openInBrowser`), and for the usual suspects: reading settings, running a command, opening a link, retrying, formatting a date, a size or a time, turning an error into text, walking a folder. Where a name says nothing, read the function and write one line: what it takes, what it gives back, what it changes.
@@ -22,7 +24,7 @@ No text comparison finds these. In the trial below it found none of the nine. On
 
 ## 3. Copied blocks inside functions
 
-For a run of lines repeated within longer functions, [jscpd](https://github.com/kucherenko/jscpd): `npx jscpd@5.4.4 <folders> --min-tokens 50`. Expect noise, and do not use it for step 1: at 50 tokens it caught 6 of 22 groups of identical functions in the trial, at 30 tokens 15, in a list of 304 pairs.
+For a run of lines repeated within longer functions, [jscpd](https://github.com/kucherenko/jscpd): `npx jscpd@5.4.4 <folders> --min-tokens 50`. Expect noise, and do not use it in place of step 1: of the 17 groups that step found in the trial, it caught 3 at 50 tokens, and 12 at 30 tokens in a list of 304 pairs.
 
 ## Merge, or leave alone
 
@@ -57,8 +59,8 @@ One group per commit:
 
 NanoClaw, 435 TypeScript and JavaScript files without tests (2026-12-25 state), read by one Claude session:
 
-- **Copies:** 16 groups, 42 functions. The largest is a 21-line helper, twice. One of them is a migration, and right to be a copy.
-- **Same job** (`setup` and `scripts`, 879 functions): 17 groups by name. After reading the code, 9 were the same job, 4 a matter of taste, and 4 not the same after all.
+- **Copies:** 17 groups, 46 functions. The largest is a 21-line helper, twice. One of them is a migration, and right to be a copy.
+- **Same job** (`setup` and `scripts`, 879 functions at the top level of their files): 17 groups by name. After reading the code, 9 were the same job, 4 a matter of taste, and 4 not the same after all.
 - **The best find:** several readers of `.env`. Three were run on one test file and disagreed on all three cases tried: a value in quotes, a key that stands there twice, and spaces around a name. The shared reader exists, and its own comment says it is there so that nobody writes a second parser.
 
-On docling (361 Python files) the first step found 41 groups, among them most of a 36-line-per-method model class that stands in two files. Those groups were not read one by one. Two repos are examples, not proof.
+On docling (361 Python files) the first step found 41 groups, among them most methods of one model class that stands in two files. Those groups were not read one by one. Two repos are examples, not proof.

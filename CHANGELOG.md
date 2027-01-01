@@ -3,11 +3,13 @@
 ## v1.12 (2027-01-01)
 
 **Finding the same function written more than once** (#4, suggestion 3):
-- **`measure.mjs` lists copied functions,** in TypeScript, JavaScript and Python, whatever their formatting, comments, types and own variable names. In `--json`: `duplicates`. It changes neither the pick nor the `also:` line.
+- **`measure.mjs` lists copied functions,** in TypeScript, JavaScript and Python, whatever their formatting, comments, types and own variable names. A plain JavaScript repo can use the `typescript` in the skill's own folder (`npm ci` there). In `--json`: `duplicates`. It changes neither the pick nor the `also:` line.
 - **New: `duplicates.md`,** for the ones written differently, and for when a copy should stay a copy.
 - **New option: `--functions`** lists every named function with its arguments.
 
 Nothing to copy again unless you run the bundled tests (`measure.mjs`, `measure_python.py` and `tests/measure.test.ts` belong together). The guards did not change.
+
+An independent review found that the first version took some functions for copies that behave differently (a `return;` before a call, an outside name that an inner function also uses, decorators, HTML tags). Fixed, each with a test.
 
 ## v1.11.2 (2027-01-01)
 

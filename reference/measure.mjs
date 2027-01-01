@@ -899,12 +899,16 @@ function codeLines(text, literals = []) {
 
 /** The repo's own TypeScript, or null: without it function sizes are not read. */
 function loadTypescript() {
-  try {
-    const ts = createRequire(path.resolve('package.json'))('typescript');
-    return typeof ts.createSourceFile === 'function' ? ts : null;
-  } catch {
-    return null;
+  // The repo's own, or else one next to this script: a plain JavaScript repo has none.
+  for (const from of [path.resolve('package.json'), fileURLToPath(import.meta.url)]) {
+    try {
+      const ts = createRequire(from)('typescript');
+      if (typeof ts.createSourceFile === 'function') return ts;
+    } catch {
+      // try the next
+    }
   }
+  return null;
 }
 
 /** A file read with TypeScript: its code lines, and every function with its own (template text left out). */
@@ -1215,7 +1219,7 @@ function limitsText(l, lang) {
   if (l.functions) {
     lines.push(`functions over ${l.functions.maxFunctionLines} lines of code: ${l.functions.over}${l.functions.over > 0 ? '; largest:' : ''}`);
     for (const f of l.functions.largest) lines.push(`  ${f.file}:${f.line} ${f.name}: ${f.lines}`);
-  } else if (l.over !== null) lines.push('function sizes: not read (typescript is not installed here, or this version cannot be used); without it, line counts can be off in JSX');
+  } else if (l.over !== null) lines.push('function sizes: not read (typescript is not installed here, or this version cannot be used); without it, line counts can be off in JSX, and copied functions are not looked for. Run `npm ci` in the folder of this skill, or install typescript here');
   for (const d of l.spread.databases) lines.push(`database package ${d.package}: imported by ${at(d)}`);
   lines.push(`files that ${lang.networkName}: ${at(l.spread.fetch)}; ${lang.envName}: ${at(l.spread.env)} (a text search, for information: not used for "also:")`);
   const long = l.functions?.over ? `${plural(l.functions.over, 'function')} over ${l.functions.maxFunctionLines} lines` : '';
@@ -1404,7 +1408,7 @@ function partText(r, whole) {
 function listFunctions(jsFiles, pythonFiles, folders) {
   const ts = jsFiles.length > 0 ? loadTypescript() : null;
   if (jsFiles.length > 0 && !ts) {
-    const why = 'typescript is not installed here, so TS/JS functions cannot be listed';
+    const why = 'typescript is not installed here, so TS/JS functions cannot be listed: run `npm ci` in the folder of this skill, or install typescript here';
     if (pythonFiles.length === 0) throw new Fail(why);
     console.error(`measure: ${why}`);
   }

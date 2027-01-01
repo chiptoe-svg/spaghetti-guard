@@ -1,16 +1,20 @@
 // scripts/arch/measure.mjs: SKILL.md Step 0 (measure, then pick) without a layer table.
 // Most cases feed a saved cruise through --from; one runs dependency-cruiser for real.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 // These tests start git and node processes; under a parallel run they can pass vitest's 5 s default.
 vi.setConfig({ testTimeout: 30_000 });
 
 const ROOT = path.resolve(__dirname, '../..');
-const SCRIPT = path.join(ROOT, 'scripts/arch/measure.mjs');
+// Run from a folder of its own, as the installed skill is: no node_modules next to it.
+const ALONE = mkdtempSync(path.join(tmpdir(), 'measure-script-'));
+for (const f of ['measure.mjs', 'measure_python.py']) cpSync(path.join(ROOT, 'scripts/arch', f), path.join(ALONE, f));
+afterAll(() => rmSync(ALONE, { recursive: true, force: true }));
+const SCRIPT = path.join(ALONE, 'measure.mjs');
 
 type Dep = { module?: string; resolved: string; dependencyTypes: string[]; coreModule?: boolean; couldNotResolve?: boolean };
 /** file -> imports; a target written `type:x.ts` is an `import type`, `unres:spec` an import that did not resolve. */
@@ -1143,6 +1147,17 @@ describe('measure.mjs finds the same function in more than one place (v1.12)', (
     const r = measure(g, ['--functions', 'src'], (d) => { mkdirSync(path.join(d, 'src')); writeFileSync(path.join(d, 'src/a.ts'), 'x\n'); });
     expect(r.code).toBe(2);
     expect(r.out).toContain('typescript');
+    expect(measure(g, ['src'], (d) => { mkdirSync(path.join(d, 'src')); writeFileSync(path.join(d, 'src/a.ts'), 'x\n'); }).out).toMatch(/^function sizes: not read.*copied functions/m);
+  });
+  it('a plain JavaScript repo without typescript can use the one installed next to the script', () => {
+    const beside = mkdtempSync(path.join(tmpdir(), 'measure-beside-'));
+    cpSync(SCRIPT, path.join(beside, 'measure.mjs'));
+    symlinkSync(path.join(ROOT, 'node_modules'), path.join(beside, 'node_modules'));
+    const repo = mkdtempSync(path.join(tmpdir(), 'measure-js-'));
+    write({ 'src/a.js': 'function f(a) { return a; }\nmodule.exports = { f };\n', 'src/b.mjs': 'export const g = (b) => b;\n', 'src/c.jsx': 'export function H({ x }) { return <b>{x}</b>; }\n' })(repo);
+    rmSync(path.join(repo, 'node_modules'));
+    const r = spawnSync('node', [path.join(beside, 'measure.mjs'), '--functions', 'src'], { cwd: repo, encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
+    expect(r.stdout).toBe('src/a.js: 1 f(a)\nsrc/b.mjs: 1 g(b)\nsrc/c.jsx: 1 H({ x })\n');
   });
   const f = (body: string, sig = 'a: any') => `export function f(${sig}) {\n  a.start("one", 1, 2, 3, 4, 5, 6);\n  ${body}\n}\n`;
   it.each([
