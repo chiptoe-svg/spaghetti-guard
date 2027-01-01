@@ -1,6 +1,6 @@
 // trend.mjs: measure an older commit with the same script, and say what got better or worse.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -244,5 +244,145 @@ describe.runIf(HERE)('trend.mjs', () => {
     const t = r.trend('--since', 'start', 'app');
     expect(t.code).toBe(0);
     expect(t.out).toMatch(/1 file could not be read then/);
+  });
+
+  const installed = (dir: string, skip: string[] = []) => {
+    mkdirSync(path.join(dir, 'node_modules'), { recursive: true });
+    for (const e of readdirSync(path.join(ROOT, 'node_modules'))) if (!skip.includes(e)) symlinkSync(path.join(ROOT, 'node_modules', e), path.join(dir, 'node_modules', e));
+  };
+  const nothing = /^nothing got better or worse/m;
+
+  it.each(['npm', 'pnpm'])('a workspace (%s) where nothing changed has no new loop', (kind) => {
+    const r = repo();
+    installed(r.dir);
+    for (const [at, to] of [['a', 'b'], ['b', 'a']]) {
+      r.put({ [`packages/${at}/package.json`]: `{ "name": "@w/${at}", "main": "src/index.ts" }\n`, [`packages/${at}/src/index.ts`]: `import { ${to} } from '@w/${to}';\nexport const ${at} = 1;\nexport const u${at} = ${to};\n` });
+    }
+    const link = (base: string, name: string) => {
+      mkdirSync(path.join(r.dir, base, 'node_modules/@w'), { recursive: true });
+      symlinkSync(path.join(r.dir, 'packages', name), path.join(r.dir, base, 'node_modules/@w', name));
+    };
+    if (kind === 'npm') ['a', 'b'].forEach((n) => link('.', n));
+    else {
+      link('packages/a', 'b');
+      link('packages/b', 'a');
+    }
+    r.commit({ '.gitignore': 'node_modules\n', 'package.json': '{ "workspaces": ["packages/*"] }\n' });
+    const t = r.trend('--since', 'HEAD', 'packages');
+    expect(t.out).toMatch(/^files in import loops +2 +2$/m);
+    expect(t.out).toMatch(nothing);
+    expect(existsSync(path.join(r.dir, 'packages/a/src/index.ts'))).toBe(true);
+  });
+
+  const small = (name: string) => `def ${name}(a):\n    return a.one.two(3, 4, [5, 6, 7])\n`; // size 14: counts when there are four
+  it.each([
+    ['both changed in the same way', { 'app/a.py': helper('x'), 'app/b.py': helper('y') }, { 'app/a.py': small('x'), 'app/b.py': small('y') }],
+    ['one of four small ones is gone', Object.fromEntries(['a', 'b', 'c', 'd'].map((n) => [`app/${n}.py`, small(n)])), { 'app/d.py': null }],
+    ['one is marked as generated', { 'app/a.py': helper('x'), 'app/b.py': helper('y') }, { 'app/b.py': `# @generated\n${helper('y')}` }],
+    ['one calls the other now', { 'app/a.py': helper('x'), 'app/b.py': helper('y') }, { 'app/b.py': 'from app.a import x\n\n\ndef y(raw):\n    return x(raw)\n' }],
+  ])('copies did not drift apart when %s', (_name, a, b) => {
+    const r = repo();
+    r.commit({ 'app/__init__.py': '', ...(a as Record<string, string>) });
+    r.git('tag', 'start');
+    r.commit(b as Record<string, string | null>);
+    const t = r.trend('--since', 'start', 'app');
+    expect(t.out).toMatch(/^copied functions +[24] /m);
+    expect(t.out).not.toContain('drifted');
+  });
+  it('copies that were renamed or moved are not new copies', () => {
+    const r = repo();
+    r.commit({ 'app/a.py': helper('x'), 'app/b.py': helper('y') });
+    r.git('tag', 'start');
+    r.commit({ 'app/a.py': helper('p'), 'app/b.py': '', 'app/other.py': helper('q') });
+    expect(r.trend('--since', 'start', 'app').out).toMatch(nothing);
+  });
+
+  it('does not write to the index of the repo', () => {
+    const r = repo();
+    r.commit({ 'app/a.py': lines(10) });
+    utimesSync(path.join(r.dir, 'app/a.py'), new Date(0), new Date(0)); // git would like to note this
+    const index = () => [readFileSync(path.join(r.dir, '.git/index')).toString('hex'), statSync(path.join(r.dir, '.git/index')).ino];
+    const before = index();
+    r.trend('--since', 'HEAD', 'app');
+    expect(index()).toEqual(before);
+  });
+
+  it('does not follow a link that was there then out of its temp folder', () => {
+    const r = repo();
+    const outside = temp('trend-outside-');
+    symlinkSync(outside, path.join(r.dir, 'pkg'));
+    r.commit();
+    r.git('tag', 'start');
+    rmSync(path.join(r.dir, 'pkg'));
+    r.commit({ 'pkg/app/a.py': lines(3) });
+    mkdirSync(path.join(r.dir, 'pkg/node_modules'));
+    const t = spawnSync(process.execPath, [SCRIPT, '--since', 'start', 'app'], { cwd: path.join(r.dir, 'pkg'), encoding: 'utf8', env: { ...process.env, TMPDIR: r.scratch } });
+    expect(t.status).toBe(2);
+    expect(readdirSync(outside)).toEqual([]);
+    expect(readdirSync(r.scratch)).toEqual([]);
+  });
+
+  it('leaves submodules out, and says so', () => {
+    const lib = repo();
+    lib.commit({ 'big.py': lines(600) });
+    const r = repo();
+    r.put({ 'app/a.py': lines(3) });
+    r.git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib.dir, 'app/vend');
+    r.commit();
+    const t = r.trend('--since', 'HEAD', 'app');
+    expect(t.out).toMatch(nothing);
+    expect(t.out).toContain('submodules are left out: app/vend');
+  });
+
+  it('a renamed folder in a loop, a loop that fell in two, a folder that is gone', () => {
+    const r = repo();
+    installed(r.dir);
+    r.commit({ '.gitignore': 'node_modules\n', 'package.json': '{}\n', 'src/a/a.ts': "import { b } from '../b/b';\nexport const a = b;\n", 'src/b/b.ts': "import { a } from '../a/a';\nexport const b = 1;\nexport const c = a;\n", 'old/x.ts': 'export const x = 1;\n' });
+    r.git('tag', 'start');
+    mkdirSync(path.join(r.dir, 'src/z'));
+    renameSync(path.join(r.dir, 'src/b/b.ts'), path.join(r.dir, 'src/z/b.ts'));
+    r.commit({ 'src/a/a.ts': "import { b } from '../z/b';\nexport const a = b;\n", 'old/x.ts': null });
+    rmSync(path.join(r.dir, 'old'), { recursive: true, force: true });
+    const t = r.trend('--since', 'start', 'src', 'old');
+    expect(t.out).toMatch(nothing);
+    expect(t.out).toContain('no longer there: old');
+    const p = repo();
+    p.commit({ 'app/__init__.py': '', 'app/a.py': 'import app.b\n', 'app/b.py': 'import app.a\nimport app.c\n', 'app/c.py': 'import app.d\n', 'app/d.py': 'import app.c\nimport app.a\n' });
+    p.git('tag', 'start');
+    p.commit({ 'app/b.py': 'import app.a\n', 'app/d.py': 'import app.c\n' });
+    expect(p.trend('--since', 'start', 'app').out).toContain('import loop fell apart: 4 files, now in 2 loops');
+  });
+
+  it('dates: a day means its start, and a day that does not exist is refused', () => {
+    const r = repo();
+    const first = r.commit({ 'app/a.py': lines(10) });
+    r.at('2026-03-01T00:30:00Z');
+    r.commit({ 'app/a.py': lines(20) });
+    const since = (d: string) => r.trend('--json', '--since', d, 'app');
+    expect(since('2026-03-01 00:10 +0000').json().since.commit).toBe(first);
+    for (const bad of ['2026-02-31', '2026-03-01 99:99', '2026-13-01']) expect(since(bad).code, bad).toBe(2);
+    const local = spawnSync(process.execPath, [SCRIPT, '--json', '--since', '2026-03-01', 'app'], { cwd: r.dir, encoding: 'utf8', env: { ...process.env, TZ: 'UTC' } });
+    expect(JSON.parse(local.stdout).since.commit).toBe(first);
+  });
+
+  it('says so when the commit is on another branch, and when there is no temp folder', () => {
+    const r = repo();
+    r.commit({ 'app/a.py': lines(10) });
+    r.git('switch', '-q', '-c', 'side');
+    r.commit({ 'app/b.py': lines(10, 'b') });
+    r.git('switch', '-q', 'main');
+    r.commit({ 'app/c.py': lines(10, 'c') });
+    expect(r.trend('--since', 'side', 'app').out).toContain('side is not part of this branch');
+    const t = spawnSync(process.execPath, [SCRIPT, '--since', 'HEAD', 'app'], { cwd: r.dir, encoding: 'utf8', env: { ...process.env, TMPDIR: '/does/not/exist' } });
+    expect([t.status, t.stderr]).toEqual([2, expect.stringMatching(/^trend: no temp folder/)]);
+  });
+
+  it('files outside a sparse checkout are not gone', () => {
+    const r = repo();
+    r.commit({ 'app/a/x.py': lines(600), 'app/b/y.py': lines(600, 'y') });
+    r.git('sparse-checkout', 'set', 'app/b');
+    const t = r.trend('--since', 'HEAD', 'app');
+    expect(t.out).toMatch(nothing);
+    expect(t.out).toMatch(/1 file is outside this sparse checkout/);
   });
 });

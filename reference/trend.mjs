@@ -4,7 +4,7 @@
 // Reports and never blocks: exit 0 whatever it finds, 2 when it could not compare. Nothing is kept
 // in the repo: the older commit is laid out in a temp folder, which is removed again.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,48 +56,99 @@ function commitOf(since) {
   if (!git(['rev-parse', '--verify', '-q', 'HEAD']).ok) throw new Fail('this is not a git repo with commits, so there is nothing to compare with');
   const named = git(['rev-parse', '--verify', '-q', `${since}^{commit}`]);
   if (named.ok) return named.out.trim();
-  if (!/^\d{4}-\d{2}-\d{2}(?:[T ][\d:.Z+-]+)?$|^yesterday$|^(?:\d+|an?|one|two|three|six) (?:day|week|month|year)s?(?: ago)?$|^last (?:week|month|year)$/i.test(since)) {
+  const day = /^(\d{4}-\d{2}-\d{2})(?:[T ]([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?: ?(?:Z|[+-]\d{2}:?\d{2}))?)?$/.exec(since);
+  const real = day && new Date(`${day[1]}T00:00:00Z`).toJSON?.()?.startsWith(day[1]);
+  const words = /^yesterday$|^(?:\d+|an?|one|two|three|six) (?:day|week|month|year)s?(?: ago)?$|^last (?:week|month|year)$/i.test(since);
+  if (!real && !words) {
     throw new Fail(`--since ${since}: neither a commit, a tag nor a branch, nor a date such as 2026-12-01 or "3 weeks ago"`);
   }
-  const found = git(['rev-list', '-1', '--first-parent', `--before=${since}`, 'HEAD']).out.trim();
+  const before = day && !day[2] ? `${since} 00:00:00` : since; // git would add the time of day it is now
+  const found = git(['rev-list', '-1', '--first-parent', `--before=${before}`, 'HEAD']).out.trim();
   if (found) return found;
   const shallow = git(['rev-parse', '--is-shallow-repository']).out.trim() === 'true';
   const first = git(['log', '--first-parent', '--format=%cs', 'HEAD']).out.trim().split('\n').at(-1);
   throw new Fail(shallow ? `this clone holds no commit from before ${since}: it is shallow (git fetch --unshallow)` : `no commit from before ${since}: the first commit here is from ${first}`);
 }
 
+const inside = (dir, p) => p === dir || p.startsWith(dir + path.sep);
+const realOf = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Packages are those of today: links, so nothing is copied or installed. A package of this repo
+ * itself (a workspace) has to lead to its old files, so then each package gets a link of its own.
+ */
+function linkPackages(top, tree, at) {
+  const real = path.join(top, at, 'node_modules');
+  const link = path.join(tree, at, 'node_modules');
+  if (!existsSync(real) || lstatSync(link, { throwIfNoEntry: false })) return;
+  const entries = readdirSync(real).flatMap((e) => (e.startsWith('@') && statSync(path.join(real, e), { throwIfNoEntry: false })?.isDirectory() ? readdirSync(path.join(real, e)).map((x) => path.join(e, x)) : [e]));
+  const targets = entries.map((e) => [e, realOf(path.join(real, e))]);
+  const own = (to) => to !== null && inside(top, to) && !path.relative(top, to).split(path.sep).includes('node_modules');
+  if (!targets.some(([, to]) => own(to))) {
+    symlinkSync(real, link, 'junction');
+    return;
+  }
+  for (const [e, to] of targets) {
+    if (to === null) continue;
+    const goal = own(to) ? path.join(tree, path.relative(top, to)) : to;
+    if (!existsSync(goal)) continue; // a workspace that was not there yet
+    mkdirSync(path.dirname(path.join(link, e)), { recursive: true });
+    symlinkSync(goal, path.join(link, e), statSync(goal).isDirectory() ? 'junction' : 'file');
+  }
+}
+
 /** Lay `commit` out in `dir`, without touching the repo's own index or files. Returns where and how to measure there. */
 function layOut(commit, dir) {
-  const top = git(['rev-parse', '--show-toplevel']).out.trim();
-  const prefix = git(['rev-parse', '--show-prefix']).out.trim();
+  const top = realpathSync(git(['rev-parse', '--show-toplevel']).out.replace(/\n$/, ''));
+  const prefix = git(['rev-parse', '--show-prefix']).out.replace(/\n$/, '');
   const tree = path.join(dir, 'tree');
   mkdirSync(tree);
   // The real repo, seen with other files: `git grep` and `git ls-files` then answer for the old commit.
   const env = {
     ...process.env,
-    GIT_DIR: git(['rev-parse', '--absolute-git-dir']).out.trim(),
+    GIT_DIR: git(['rev-parse', '--absolute-git-dir']).out.replace(/\n$/, ''),
     GIT_INDEX_FILE: path.join(dir, 'index'),
     GIT_WORK_TREE: tree,
     GIT_OPTIONAL_LOCKS: '0',
     GIT_LFS_SKIP_SMUDGE: '1',
   };
   for (const args of [['read-tree', commit], ['checkout-index', '-a', '-f', '-q']]) {
-    const r = git(args, { env, cwd: tree });
+    const r = git(['-c', 'core.hooksPath=/dev/null', '-c', 'core.sparseCheckout=false', ...args], { env, cwd: tree });
     if (!r.ok) throw new Fail(`could not lay out the older commit: ${r.err}`);
   }
   const cwd = path.join(tree, prefix);
-  mkdirSync(cwd, { recursive: true });
-  // Packages are those of today; a link, so nothing is copied or installed.
-  for (const at of new Set(['', prefix])) {
-    const [real, link] = [path.join(top, at, 'node_modules'), path.join(tree, at, 'node_modules')];
-    if (existsSync(real) && !existsSync(link)) symlinkSync(real, link, 'junction');
+  // Never through a link that was in the commit: it may lead out of the temp folder.
+  let at = tree;
+  for (const part of prefix.split('/').filter(Boolean)) {
+    at = path.join(at, part);
+    const there = lstatSync(at, { throwIfNoEntry: false });
+    if (there && !there.isDirectory()) throw new Fail(`${prefix} was not a folder at ${commit.slice(0, 8)}; run this from the repo root`);
+    if (!there) mkdirSync(at);
+  }
+  const packages = git(['ls-files', '-z', '--', 'package.json', '**/package.json'], { env, cwd: tree }).out.split('\0').filter(Boolean).map((f) => path.dirname(f));
+  for (const p of new Set(['.', prefix || '.', ...packages])) {
+    const folder = realOf(path.join(tree, p));
+    if (folder && inside(tree, folder)) linkPackages(top, tree, path.normalize(p));
   }
   return { cwd, env };
 }
 
+/** What git knows about the files here: folders that are submodules, and files a sparse checkout leaves out. */
+function notHere() {
+  const submodules = git(['ls-files', '-s', '-z']).out.split('\0').filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1));
+  const sparse = new Set(git(['ls-files', '-v', '-z']).out.split('\0').filter((l) => /^s /i.test(l)).map((l) => l.slice(2)).filter((f) => !existsSync(f)));
+  return { submodules, sparse };
+}
+
 /** Today's path of every file that was renamed since. */
 function renamesSince(commit) {
-  const parts = git(['-c', 'diff.renameLimit=5000', 'diff', '-M', '--diff-filter=R', '--name-status', '--relative', '-z', commit, '--', '.']).out.split('\0');
+  const parts = git(['-c', 'diff.renameLimit=5000', '-c', 'diff.autoRefreshIndex=false', 'diff', '-M', '--diff-filter=R', '--name-status', '--relative', '-z', commit, '--', '.']).out.split('\0');
   const out = new Map();
   for (let i = 0; i + 2 < parts.length; i += 3) out.set(parts[i + 1], parts[i + 2]);
   return out;
@@ -111,14 +162,18 @@ function commitsPerFile(commit) {
 
 // ---- measuring ----
 
+const running = new Set();
+
 function measure(args, opts) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [MEASURE, '--json', '--sizes', ...args], { stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+    running.add(child);
     const [out, err] = [[], []];
     child.stdout.on('data', (c) => out.push(c));
     child.stderr.on('data', (c) => err.push(c));
     child.on('error', reject);
     child.on('close', (code) => {
+      running.delete(child);
       if (code !== 0) return resolve({ failed: Buffer.concat(err).toString().replace(/^measure: /, '').trim() || `measure.mjs stopped (exit ${code})` });
       return resolve({ report: JSON.parse(Buffer.concat(out).toString()) });
     });
@@ -130,13 +185,19 @@ const PYTHON = 'Python';
 const partsOf = (r) => new Map([[r.language, r], ...(r.python && !r.python.failed ? [[PYTHON, r.python]] : [])]);
 
 /** What is compared, for one language; `today` turns a path into today's. */
-function facts(part, today) {
-  if (!part) return { files: new Map(), functions: new Map(), loops: [], folderLoops: [], copies: [], unused: new Map(), limits: null };
+function facts(part, today, skip = () => false) {
+  if (!part) return { files: new Map(), functions: new Map(), places: new Map(), loops: [], folderLoops: [], copies: [], unused: new Map(), limits: null };
   const files = new Map();
   const functions = new Map();
+  const places = new Map(); // what a function does -> where there is one that does it
   for (const [file, { lines, functions: list }] of Object.entries(part.limits.sizes)) {
+    if (skip(file)) continue;
     files.set(today(file), lines);
-    for (const [name, f] of Object.entries(list)) functions.set(`${today(file)}\0${name}`, { file: today(file), name, lines: f.lines });
+    for (const [name, f] of Object.entries(list)) {
+      const key = `${today(file)}\0${name}`;
+      functions.set(key, { file: today(file), name, lines: f.lines, does: f.does, twice: f.twice });
+      if (f.does) places.set(f.does, [...(places.get(f.does) ?? []), key]);
+    }
   }
   // The loops that count toward the pick: those that are there when the files load.
   const cycles = part.language === PYTHON ? part.fileCycles.atLoad : part.fileCycles.withoutLazy;
@@ -145,11 +206,12 @@ function facts(part, today) {
   return {
     files,
     functions,
+    places,
     loops,
-    folderLoops: part.folderLoops.filter((l) => !l.lazyOnly && !l.throughRoot).map((l) => l.folders.map(today)).filter((f) => !loops.some((l) => same(l, f))),
+    folderLoops: part.folderLoops.filter((l) => !l.lazyOnly && !l.throughRoot).map((l) => l.folders.map((f) => today(f))).filter((f) => !loops.some((l) => same(l, f))),
     copies: (part.duplicates?.groups ?? []).filter((g) => !g.generated).map((g) => g.places.map((p) => ({ ...p, file: today(p.file) }))),
     copiesRead: part.duplicates !== null,
-    unused: new Map(part.onlyTests.list.map((f) => [today(f.file), f.lines])),
+    unused: new Map(part.onlyTests.list.filter((f) => !skip(f.file)).map((f) => [today(f.file), f.lines])),
     limits: { file: part.limits.maxFileLines, function: part.limits.functions?.maxFunctionLines ?? null },
     unreadable: part.unparsed?.count ?? 0,
     unresolved: part.unresolved.local.count,
@@ -210,27 +272,41 @@ function compare(then, now, commits) {
       const after = b.filter((n) => touches(t, n));
       const left = t.filter((f) => !after.some((n) => n.includes(f)));
       if (after.length === 0) better.push({ kind: `${what}-gone`, members: t });
+      else if (after.length > 1) better.push({ kind: `${what}-split`, then: t.length, into: after.length, members: t });
       else if (left.length > 0) better.push({ kind: `${what}-shrunk`, then: t.length, now: t.length - left.length, left, members: t });
     }
   }
 
   const at = (p) => `${p.file}\0${p.name}`;
   if (then.copiesRead !== false && now.copiesRead !== false) {
-    const copiedThen = new Set(then.copies.flat().map(at));
+    // By what the functions do, not by the list they were in: a list also depends on their size and number.
+    const known = (f) => f && f.does && !f.twice;
+    const count = (x, does) => x.places.get(does)?.length ?? 0;
     for (const g of now.copies) {
-      const fresh = g.filter((p) => !copiedThen.has(at(p)));
-      if (fresh.length === 0) continue;
+      const does = now.functions.get(at(g[0]))?.does;
+      const more = does ? count(now, does) - count(then, does) : 0;
+      if (more <= 0) continue;
+      const before = new Set(then.places.get(does) ?? []);
+      const fresh = g.filter((p) => !before.has(at(p)));
       const added = fresh.filter((p) => !then.functions.has(at(p)));
-      let places = added.length > 0 ? added : fresh;
+      let places = [...added, ...fresh.filter((p) => !added.includes(p))].slice(0, more);
       if (places.length === g.length) places = places.slice(1); // one of them is the original
-      worse.push({ kind: 'copy', places, sameAs: g.find((p) => !places.includes(p)) });
+      if (places.length > 0) worse.push({ kind: 'copy', places, sameAs: g.find((p) => !places.includes(p)) });
     }
-    const copiedNow = new Map(now.copies.flatMap((g, i) => g.map((p) => [at(p), i])));
     for (const g of then.copies) {
+      const does = then.functions.get(at(g[0]))?.does;
+      if (!does || count(now, does) >= count(then, does)) continue;
       const left = g.filter((p) => now.functions.has(at(p)));
-      const groups = new Set(left.map((p) => copiedNow.get(at(p)) ?? at(p)));
-      if (left.length > 1 && groups.size > 1) worse.unshift({ kind: 'copies-drifted', places: left }); // first: a fix that missed one of them is a bug
-      else if (left.length < g.length) better.push({ kind: 'copy-gone', places: g.filter((p) => !left.includes(p)), name: g[0].name });
+      const today = left.map((p) => now.functions.get(at(p)));
+      const gone = g.filter((p) => !left.includes(p)).slice(0, count(then, does) - count(now, does));
+      // What became a line or two calls the one that stayed.
+      const merged = today.map((f) => f.does !== does && f.lines <= 3 && f.lines < then.functions.get(at(g[0])).lines);
+      const apart = left.filter((_, i) => !merged[i]);
+      if (apart.length > 1 && today.every(known) && new Set(apart.map((p) => now.functions.get(at(p)).does)).size > 1) {
+        worse.unshift({ kind: 'copies-drifted', places: apart }); // first: a fix that missed one of them is a bug
+      }
+      const fewer = [...gone, ...left.filter((_, i) => merged[i])];
+      if (fewer.length > 0) better.push({ kind: 'copy-gone', places: fewer });
     }
   }
 
@@ -284,6 +360,8 @@ function say(x, limit) {
     case 'loop-grew': return `import loop grew: ${x.then} to ${x.now} files${x.added.length > 0 ? `, new in it: ${some(x.added)}` : ', two loops became one'}`;
     case 'loop-gone': return `import loop gone: ${some(x.members)}`;
     case 'loop-shrunk': return `import loop shrank: ${x.then} to ${x.now} files, out of it: ${some(x.left)}`;
+    case 'loop-split': return `import loop fell apart: ${x.then} files, now in ${x.into} loops`;
+    case 'folder-loop-split': return `loop between folders fell apart: ${x.then} folders, now in ${x.into} loops`;
     case 'folder-loop': return `new loop between folders: ${some(x.members)}`;
     case 'folder-loop-grew': return `loop between folders grew: ${x.then} to ${x.now}${x.added.length > 0 ? `, new in it: ${some(x.added)}` : ', two loops became one'}`;
     case 'folder-loop-gone': return `loop between folders gone: ${some(x.members)}`;
@@ -311,7 +389,7 @@ function block(title, list, limit) {
 }
 
 function text(r) {
-  const lines = [`compared with ${r.since.commit.slice(0, 8)} of ${r.since.date} (${r.since.asked}), ${plural(r.since.commits, 'commit')} ago; now is the files as they are on disk`];
+  const lines = [`compared with ${r.since.commit.slice(0, 8)} of ${r.since.date} (${r.since.asked}), ${plural(r.since.commits, 'commit')} since; now is the files as they are on disk`];
   lines.push(...r.notes, '');
   for (const p of r.parts) {
     if (r.parts.length > 1) lines.push(`== ${p.language} ==`);
@@ -333,24 +411,53 @@ async function main(argv) {
   const o = parseArgs(argv);
   if (o.help) return void process.stdout.write(`${USAGE}\n`);
   const commit = commitOf(o.since);
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'trend-')));
+  let dir;
+  try {
+    dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'trend-')));
+  } catch (e) {
+    throw new Fail(`no temp folder to lay the older commit out in: ${e.message}`);
+  }
   const clean = () => rmSync(dir, { recursive: true, force: true }); // removes the link to node_modules, not what is behind it
-  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { clean(); process.exit(130); });
+  for (const [s, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
+    process.on(s, () => {
+      for (const child of running) child.kill();
+      clean();
+      process.exit(code);
+    });
+  }
   try {
     const old = layOut(commit, dir);
     const notes = [];
+    if (!git(['merge-base', '--is-ancestor', commit, 'HEAD']).ok) notes.push(`${o.since} is not part of this branch, so what only that one has is shown as gone`);
+    const { submodules, sparse } = notHere();
+    const leftOut = submodules.filter((s) => o.folders.some((f) => f === '.' || inside(path.normalize(f).replace(/[\\/]+$/, ''), s)));
+    if (leftOut.length > 0) notes.push(`submodules are left out: ${leftOut.join(', ')}`);
+    if (sparse.size > 0) notes.push(`${plural(sparse.size, 'file')} ${sparse.size === 1 ? 'is' : 'are'} outside this sparse checkout and left out`);
     const there = o.folders.filter((f) => existsSync(path.join(old.cwd, f)));
     if (there.length === 0) throw new Fail(`none of the folders (${o.folders.join(', ')}) existed at ${commit.slice(0, 8)}; compare with a later commit`);
     const missing = o.folders.filter((f) => !there.includes(f));
     if (missing.length > 0) notes.push(`not there yet then: ${missing.join(', ')}`);
+    const gone = o.folders.filter((f) => !existsSync(f));
+    if (gone.length === o.folders.length) throw new Fail(`none of the folders (${o.folders.join(', ')}) is here now; run this from the repo root`);
+    if (gone.length > 0) notes.push(`no longer there: ${gone.join(', ')}`);
     const config = o.tsConfig ? ['--ts-config', o.tsConfig] : [];
     const configThen = o.tsConfig && existsSync(path.join(old.cwd, o.tsConfig)) ? config : [];
     if (config.length !== configThen.length) notes.push(`${o.tsConfig} was not there yet then, so imports through aliases may be missing in the old numbers`);
-    const [a, b] = await Promise.all([measure([...o.pass, ...configThen, ...there], old), measure([...o.pass, ...config, ...o.folders], {})]);
+    const [a, b] = await Promise.all([measure([...o.pass, ...configThen, ...there], old), measure([...o.pass, ...leftOut.flatMap((s) => ['--ignore', s]), ...config, ...o.folders.filter((f) => !gone.includes(f))], {})]);
     if (b.failed) throw new Fail(b.failed);
     if (a.failed) throw new Fail(`the older commit could not be measured: ${a.failed}`);
     const renames = renamesSince(commit);
-    const today = (f) => renames.get(f) ?? f;
+    const filesNow = [...partsOf(b.report).values()].flatMap((p) => Object.keys(p.limits.sizes));
+    const today = (f) => {
+      if (renames.has(f)) return renames.get(f);
+      // A folder: renamed when a file in it was, and no file is left under the old name.
+      if (filesNow.some((x) => x === f || x.startsWith(`${f}/`))) return f;
+      for (const [a, b] of renames) {
+        const rest = a.startsWith(`${f}/`) ? a.slice(f.length) : null;
+        if (rest && b.endsWith(rest)) return b.slice(0, -rest.length);
+      }
+      return f;
+    };
     const [then, now] = [partsOf(a.report), partsOf(b.report)];
     for (const [when, r] of [['then', a.report], ['now', b.report]]) {
       const why = r.javascriptFailed ?? r.python?.failed;
@@ -358,7 +465,7 @@ async function main(argv) {
     }
     const commits = commitsPerFile(commit);
     const parts = [...new Set([...now.keys(), ...then.keys()])].map((language) => {
-      const [x, y] = [facts(then.get(language), today), facts(now.get(language), (f) => f)];
+      const [x, y] = [facts(then.get(language), today, (f) => sparse.has(f)), facts(now.get(language), (f) => f)];
       for (const [when, f] of [['then', x], ['now', y]]) {
         if (f.unreadable > 0) notes.push(`${plural(f.unreadable, 'file')} could not be read ${when}, so its functions and imports are missing from those numbers`);
         if (f.unresolved > 0) notes.push(`${plural(f.unresolved, 'local import')} could not be resolved ${when}, so a loop may be missing from those numbers`);

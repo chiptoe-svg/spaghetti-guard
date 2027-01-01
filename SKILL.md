@@ -82,12 +82,12 @@ node ~/.claude/skills/spaghetti-guard/reference/trend.mjs --since "1 month ago" 
 It measures both with the same script, so nothing has to be saved from the last run and nothing is added to the repo. It takes the same `--ignore`, `--with-tests` and `--ts-config` as `measure.mjs`, and `--json`. The report: a table of counts, then what got **worse** and what got **better** (long files and functions, import loops, copied functions, files only tests import), then long files that keep changing. It never blocks: it exits 0 whatever it finds, and 2 when it could not compare.
 
 How to read it:
-- **"copies drifted apart"** comes first because it can be a bug: one copy was changed and the other was not. Look up what the change was, and ask whether the other needed it.
+- **"copies drifted apart"** comes first because it can be a bug: one copy was changed and the other was not. Read the whole commit that changed it, not only the line that differs: the first time this fired, the line itself was harmless and the fix that was really missing stood next to it.
 - **"new import loop"** is cheapest to undo now, while one commit made it.
 - **Growth** is a lead. In a repo that is growing, some long files are normal; the ones to name to the owner are those that grew most or keep changing.
 - Tell the owner two or three things, not the whole list, and offer one.
 
-What it does not see: a file that was moved but not yet added to git counts as a new one, and generated or git-ignored files are not in the old commit. Packages are those installed today.
+What it does not see: a file that was moved but not yet added to git counts as a new one, and git-ignored files are not in the old commit. Submodules are left out. Packages are those installed today. A bare date means the start of that day.
 
 **On a schedule or in CI,** if the owner wants it: run it monthly and post the text. It needs the history (`fetch-depth: 0` on GitHub Actions). Do not turn it into a check that fails.
 
