@@ -1,6 +1,6 @@
 # spaghetti-guard
 
-An [agent skill](https://agentskills.io) for codebases that have turned into spaghetti, written with AI agents or not. It does two things. **It checks:** it measures the mess, names the files, loops and copied functions that cost you most, says what got worse since last time, and guides cleaning them up in small safe steps. **And it can guard:** where a rule is worth holding, it installs git hooks or a lint rule that stop new mess at commit. Every repo can use the check; only some need a guard.
+An [agent skill](https://agentskills.io) for codebases that are turning into spaghetti code, or that you want to keep clean. It does two things. **It checks:** it measures the mess, names the files, loops and copied functions that cost you most, says what got worse since last time, and guides cleaning them up in small safe steps. **And it can guard:** where a rule is worth holding, it installs git hooks or a lint rule that stop new mess at commit. Every repo can use the check; only some need a guard.
 
 - **Start with the check,** before a large feature or once a month: ask your coding agent to "check this repo with spaghetti-guard".
 - **For any coding agent that reads `SKILL.md`,** such as Claude Code, Codex or Cursor. The scripts are plain Node and Python, so you can also run them by hand. So far it has only been tried with Claude Code; reports from other agents are welcome.
