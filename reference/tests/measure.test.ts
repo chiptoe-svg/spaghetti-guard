@@ -1170,6 +1170,11 @@ describe('measure.mjs finds the same function in more than one place (v1.12)', (
     ['an outside name that a block also uses', f('{ const total = 1; a.go(total); } return total;'), f('{ const count = 1; a.go(count); } return count;')],
     ['an HTML tag and a variable of that name', f('const label = a.b; return <label>{label}</label>;'), f('const button = a.b; return <button>{button}</button>;')],
     ['a space that shows', f('return <p><b/> <i/></p>;'), f('return <p><b/><i/></p>;')],
+    ['brackets that end an optional chain', f('return (a?.b as any).c;'), f('return a?.b.c;')],
+    ['what new is called on', f('return new (a.b() as any)(1);'), f('return new a.b()(1);')],
+    ['a hole and a variable called hole', f('return [a, , 1];'), f('return [a, hole, 1];')],
+    ['a space before text and a line break before it', f('return <p><b/> foo</p>;'), f('return <p><b/>\n  foo</p>;')],
+    ['constructors, which depend on their class', 'class K extends A { constructor(a) { super(a); a.start("one", 1, 2, 3, 4, 5, 6); } run(a) { a.start("one", 1, 2, 3, 4, 5, 6); } }\n', 'class K extends B { constructor(a) { super(a); a.start("one", 1, 2, 3, 4, 5, 6); } }\n'],
     ['a hole in a list', f('return [,];'), f('return [];')],
     ['decorators', `class K { @Get("/a") run(a) { a.start("one", 1, 2, 3, 4, 5, 6); } }\n`, `class K { @Delete("/b") run(a) { a.start("one", 1, 2, 3, 4, 5, 6); } }\n`],
     ['static', `class K { static run(a) { a.start("one", 1, 2, 3, 4, 5, 6); } }\n`, `class K { run(a) { a.start("one", 1, 2, 3, 4, 5, 6); } }\n`],
@@ -1181,6 +1186,7 @@ describe('measure.mjs finds the same function in more than one place (v1.12)', (
   it.each([
     ['semicolons', f('const x = a.b; return x;'), f('const x = a.b\n  return x')],
     ['brackets around one argument', f('return a.map((x) => x.id);'), f('return a.map(x => x.id);')],
+    ['brackets around its own argument', 'export const f = async (a) => { a.start("one", 1, 2, 3, 4, 5, 6); };\n', 'export const f = async a => { a.start("one", 1, 2, 3, 4, 5, 6); };\n'],
     ['types', f('const m = new Map<string, number>(); (a as any).load(m); let b!: T; return b;'), f('const m = new Map(); a.load(m); let b; return b;')],
     ['one name used in two places', f('{ const x = 1; a.go(x); } { const x = 2; a.go(x); }'), f('{ const x = 1; a.go(x); } { const y = 2; a.go(y); }')],
     ['a function put on exports', `exports.f = function (a) { a.start("one", 1, 2, 3, 4, 5, 6); };\n`, `export default function (b) { b.start("one", 1, 2, 3, 4, 5, 6); }\n`],
@@ -1206,6 +1212,12 @@ describe('measure.mjs finds the same function in more than one place (v1.12)', (
     ['names in a comprehension', pf('return {k: v for k, v in a if k}'), pf('return {x: y for x, y in a if x}')],
   ])('Python sees through: %s', (_name, a, b) => {
     expect(twoPy(a, b)).toHaveLength(1);
+  });
+  it('a generated file with thousands of functions does not take long', () => {
+    const many = Array.from({ length: 12000 }, (_, i) => `function f${i}(a) { const b = a + ${i}; return b * b; }\n`).join('');
+    const start = Date.now();
+    expect(js({ 'src/a.ts': many }, '--json').code).toBe(0);
+    expect(Date.now() - start).toBeLessThan(8000);
   });
   it('two functions on one line are two functions', () => {
     const small = '{ return [1, 2, 3, 4, 5, 6, 7, 8, 9]; }';

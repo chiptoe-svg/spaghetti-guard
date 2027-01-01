@@ -6,7 +6,7 @@ Work down the list and stop when it stops paying.
 
 ## 1. Copies
 
-`measure.mjs` lists them under "same function in more than one place" (all of them in `--json`, under `duplicates`). It reads TypeScript, JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) and Python; not `.vue` or `.svelte`. It compares whole functions that have a name, and leaves out formatting, comments, type annotations and the names of a function's own variables. Names from outside must be the same, so functions that differ in the helper they call or the table they read are not listed. Short ones, of about one line, are listed only when there are four or more, and the very shortest never.
+`measure.mjs` lists them under "same function in more than one place" (all of them in `--json`, under `duplicates`). It reads TypeScript, JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) and Python; not `.vue` or `.svelte`. It compares whole functions that have a name (in JavaScript not constructors, which depend on their class), and leaves out formatting, comments, type annotations and the names of a function's own variables. Names from outside must be the same, so functions that differ in the helper they call or the table they read are not listed. Short ones, of about one line, are listed only when there are four or more, and the very shortest never.
 
 **A plain JavaScript repo without `typescript`:** the script needs it to read functions, and says so when it finds none. Run `npm ci --ignore-scripts` in the skill's own folder; nothing has to be installed in the repo.
 

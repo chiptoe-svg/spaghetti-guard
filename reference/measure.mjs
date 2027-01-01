@@ -937,7 +937,7 @@ function readWithTypescript(ts, file, text) {
     let lines = 0;
     for (let l = from; l <= to; l++) if (code.has(l) && !inText.has(l)) lines++;
     const args = name === 'unnamed' ? null : node.parameters.map((p) => `${p.dotDotDotToken ? '...' : ''}${p.name.getText(sf).replace(/\s+/g, ' ')}`);
-    return { file, line: from + 1, name, lines, span: [node.getStart(sf), node.getEnd()], args, ...(args ? shape(node) : {}) };
+    return { file, line: from + 1, name, lines, span: [node.getStart(sf), node.getEnd()], args, ...(args && name !== 'constructor' ? shape(node) : {}) };
   });
   return { code, functions };
 }
@@ -951,7 +951,7 @@ function shapes(ts, sf) {
   const K = ts.SyntaxKind;
   const tokens = []; // the whole file once; each function takes its stretch
   const declared = new Map(); // name -> where it is declared, and the stretch it holds in
-  const put = (at, text, name = null) => tokens.push({ at, text, name });
+  const put = (at, text, name = null, of = null) => tokens.push({ at, text, name, of });
   const isBlock = (n) => ts.isBlock(n) || ts.isSourceFile(n) || ts.isCaseBlock(n) || ts.isForStatement(n) || ts.isForInStatement(n) || ts.isForOfStatement(n) || ts.isCatchClause(n) || ts.isModuleBlock(n);
   /** The node a declared name holds in, or null when `id` does not declare a variable. */
   const scopeOf = (id) => {
@@ -987,15 +987,19 @@ function shapes(ts, sf) {
     if (ts.isParenthesizedExpression(n)) {
       let inner = n.expression; // (a as any).b is a.b
       while (ts.isAsExpression(inner) || ts.isNonNullExpression(inner) || ts.isTypeAssertionExpression(inner) || ts.isSatisfiesExpression?.(inner)) inner = inner.expression;
-      if (inner !== n.expression && plain(inner)) return visit(inner);
+      // Not where the brackets mean something: (a?.b as any).c fails on a missing a, a?.b.c does not.
+      const needed = (inner.flags & ts.NodeFlags.OptionalChain) !== 0 || ts.isNewExpression(n.parent);
+      if (inner !== n.expression && plain(inner) && !needed) return visit(inner);
     }
     const at = n.getStart(sf);
     if (ts.isIdentifier(n) && n.text !== '') return identifier(n, at);
     const children = n.getChildren(sf);
     if (children.length === 0) {
-      if (n.kind === K.OmittedExpression) put(at, 'hole');
+      if (n.kind === K.OmittedExpression) put(at, 'no item'); // a space, so no name can be equal to it
       else if (n.kind === K.JsxText) {
-        if (n.text.trim() !== '' || !n.text.includes('\n')) put(n.pos, `text ${n.text.replace(/\s+/g, ' ')}`);
+        // As JSX reads it: a line break and the blanks around it do not show, other blanks do.
+        const shown = n.text.replace(/[ \t]*[\r\n][ \t\r\n]*/g, '\n').replace(/^\n|\n$/g, '').replace(/[ \t\n]+/g, ' ');
+        if (shown !== '') put(n.pos, `text ${shown}`);
       } else if (n.kind === K.SemicolonToken) {
         if (ts.isForStatement(n.parent)) put(at, ';');
       } else if (n.kind === K.EmptyStatement) put(at, ';');
@@ -1010,9 +1014,9 @@ function shapes(ts, sf) {
       if ((typed && c === n.exclamationToken) || (ts.isParameter(n) && c === n.questionToken)) return;
       if (generic && (c.pos === generic.pos || (c.kind === K.LessThanToken && children[i + 1]?.pos === generic.pos) || (c.kind === K.GreaterThanToken && children[i - 1]?.pos === generic.pos))) return;
       const list = bare && c.kind === K.SyntaxList && children[i + 1]?.kind === K.EqualsGreaterThanToken;
-      if (list) put(c.getStart(sf), '(');
+      if (list) put(c.getStart(sf), '(', null, n);
       visit(c);
-      if (list) put(c.getEnd(), ')');
+      if (list) put(c.getEnd(), ')', null, n);
     });
     // Where a statement ends matters (`return; go()` is not `return go()`), how that is written does not.
     if (n.kind >= K.Block && n.kind <= K.LastStatement) put(n.getEnd(), ';');
@@ -1028,25 +1032,36 @@ function shapes(ts, sf) {
     return low;
   };
   const between = (n) => tokens.slice(from(n.getStart(sf)), from(n.getEnd()));
-  /** The declaration a name stands for at a place: the one with the smallest stretch around it. */
-  const meant = (name, at) => (declared.get(name) ?? []).filter((d) => d.from <= at && at < d.to).sort((a, b) => a.to - a.from - (b.to - b.from))[0];
+  for (const list of declared.values()) list.sort((a, b) => a.from - b.from || b.to - a.to);
+  /** The declaration inside [start, end] that a name stands for at a place: the nearest one around it. */
+  const meant = (name, at, start, end) => {
+    const list = declared.get(name) ?? [];
+    let [low, high] = [0, list.length];
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (list[mid].from <= at) low = mid + 1;
+      else high = mid;
+    }
+    for (let i = low - 1; i >= 0 && list[i].from >= start; i--) if (at < list[i].to && list[i].to <= end) return list[i];
+    return null;
+  };
   return (f) => {
     const [start, end] = [f.getStart(sf), f.getEnd()];
-    const self = ts.isFunctionDeclaration(f) ? f.name : ts.isVariableDeclaration(f.parent) ? f.parent.name : null; // it may call itself
+    const self = ts.isFunctionDeclaration(f) ? f.name?.text : ts.isVariableDeclaration(f.parent) ? f.parent.name.text : null; // it may call itself
     const numbers = new Map();
     const write = (list) =>
       list
         .filter((t, i) => !(t.text === ',' && /^[)\]}]$/.test(list[i + 1]?.text ?? ')')))
         .map(({ at, text, name }) => {
           if (name === null) return text;
-          const d = meant(name, at);
-          if (!d || (d.id !== self && (d.from < start || d.to > end))) return `${text}${name}`;
+          const d = meant(name, at, start, end);
+          if (!d && name !== self) return `${text}${name}`;
           // Two declarations of one variable (`var x` twice, a function and its overloads) are one.
-          const key = `${d.from} ${d.to} ${name}`;
+          const key = d ? `${d.from} ${d.to} ${name}` : 'self';
           if (!numbers.has(key)) numbers.set(key, numbers.size);
           return `${text}#${numbers.get(key)}`;
         });
-    const params = f.parameters.map((p) => write(between(p)).join(' '));
+    const params = f.parameters.map((p) => write(between(p).filter((t) => t.of !== f)).join(' '));
     const inside = between(f.body);
     const body = write(inside);
     const kinds = (f.modifiers ?? []).filter((m) => m.kind === K.AsyncKeyword || m.kind === K.StaticKeyword || m.kind === K.Decorator).map((m) => m.getText(sf));
