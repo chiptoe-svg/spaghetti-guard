@@ -86,9 +86,11 @@ def functions(tree, code, inside, shapes=False):
                 out.append({"name": prefix + child.name, "line": child.lineno, "lines": sum(1 for n in span if n in code and n not in inside)})
                 if shapes:
                     a = child.args
-                    star = ["*" + a.vararg.arg] if a.vararg else []
-                    args = [x.arg for x in getattr(a, "posonlyargs", []) + a.args] + star + [x.arg for x in a.kwonlyargs] + (["**" + a.kwarg.arg] if a.kwarg else [])
-                    out[-1].update(end=child.end_lineno, args=args)
+                    stars = {id(a.vararg): "*", id(a.kwarg): "**"}
+                    args = [stars.get(id(x), "") + x.arg for x in arguments(a)]
+                    # Places in the file that can be compared, as a position in the text would be.
+                    span = [child.lineno * 100_000 + child.col_offset, child.end_lineno * 100_000 + child.end_col_offset]
+                    out[-1].update(span=span, args=args)
                 found = shape(child, isinstance(node, ast.ClassDef)) if shapes else None
                 if found:
                     out[-1].update(shape=found[0], size=found[1])
@@ -98,6 +100,8 @@ def functions(tree, code, inside, shapes=False):
 
 
 SILENT = {"ctx", "type_comment", "annotation", "returns", "type_params", "kind"}
+COMPREHENSION = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+CAPTURES = {"MatchAs": "name", "MatchStar": "name", "MatchMapping": "rest"}  # from Python 3.10
 
 
 def is_stub(node):
@@ -108,6 +112,40 @@ def is_stub(node):
     return isinstance(node, ast.Pass) or isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and node.value.value is Ellipsis
 
 
+def arguments(a):
+    return getattr(a, "posonlyargs", []) + a.args + [x for x in (a.vararg,) if x] + a.kwonlyargs + [x for x in (a.kwarg,) if x]
+
+
+def names_in(body):
+    """Names that belong to the function with this body: {name: itself, or None for one it takes from outside}."""
+    own, outside = set(), {}
+    todo = list(body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            own.add(node.id)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            own.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            own.update(a.asname for a in node.names if a.asname)
+        elif isinstance(node, ast.Global):
+            outside.update((n, None) for n in node.names)
+        elif isinstance(node, ast.Nonlocal):
+            outside.update((n, False) for n in node.names)
+        elif type(node).__name__ in CAPTURES and getattr(node, CAPTURES[type(node).__name__]):
+            own.add(getattr(node, CAPTURES[type(node).__name__]))
+        elif isinstance(node, DEF):
+            own.add(node.name)
+            continue
+        elif isinstance(node, ast.Lambda):
+            continue
+        elif isinstance(node, COMPREHENSION):
+            own.update(n.target.id for n in ast.walk(node) if isinstance(n, ast.NamedExpr))
+            continue
+        todo.extend(ast.iter_child_nodes(node))
+    return {**{n: n for n in own}, **outside}
+
+
 def shape(func, method):
     """(what a function does, as text that is the same for a copy of it; its size in syntax nodes).
 
@@ -115,53 +153,96 @@ def shape(func, method):
     outside stay. None for a stub, and for a function that holds a class, whose names are not variables.
     """
     body = func.body[1:] if ast.get_docstring(func, clean=False) is not None else func.body
-    if all(is_stub(n) for n in body):
+    if all(is_stub(n) for n in body) or any(isinstance(n, ast.ClassDef) for n in ast.walk(func)):
         return None
-    own, outside = set() if method else {func.name}, set()
-    for node in ast.walk(func):
-        if isinstance(node, ast.ClassDef):
-            return None
-        if isinstance(node, ast.arg):
-            own.add(node.arg)
-        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-            own.add(node.id)
-        elif isinstance(node, ast.ExceptHandler) and node.name:
-            own.add(node.name)
-        elif isinstance(node, DEF) and node is not func:
-            own.add(node.name)
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            outside.update(node.names)
-    own -= outside
     numbers, out, size = {}, [], 0
 
-    def name(text):
-        return "#%d" % numbers.setdefault(text, len(numbers)) if text in own else str(text)
+    def name(text, scopes):
+        for scope in reversed(scopes):
+            if scope.get(text, False) is False:
+                continue  # not of this function, or nonlocal
+            if scope[text] is None:
+                break  # global
+            out.append("#%d" % numbers.setdefault((id(scope), text), len(numbers)))
+            return
+        out.append(str(text))
 
-    def write(node):
+    def several(nodes, scopes):
+        out.append("[")
+        for n in nodes:
+            write(n, scopes) if isinstance(n, ast.AST) else out.append(repr(n))
+        out.append("]")
+
+    def function(node, scopes, called):
+        """Decorators and defaults belong to the place where the function stands."""
         nonlocal size
+        a = node.args
+        several(getattr(node, "decorator_list", []), scopes)
+        several(a.defaults, scopes)
+        several(a.kw_defaults, scopes)
+        given = [x.arg for x in arguments(a)]
+        inner = {n: n for n in given}
+        if isinstance(node, ast.Lambda):
+            inner.update(names_in([node.body]))
+            content = [node.body]
+        else:
+            inner.update(names_in(node.body))
+            content = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
+        size += 1 + len(given)
+        out.append("%d %d %d %s %s" % (len(getattr(a, "posonlyargs", [])), len(a.args), len(a.kwonlyargs), bool(a.vararg), bool(a.kwarg)))
+        kept.append(inner)  # id() above needs every scope to stay alive
+        scopes = scopes + [called, inner]
+        for n in given:
+            name(n, scopes)
+        several(content, scopes)
+
+    def write(node, scopes):
+        nonlocal size
+        if isinstance(node, ast.AnnAssign):
+            if node.value is None:
+                return
+            node = ast.Assign(targets=[node.target], value=node.value)
         size += 1
         out.append(type(node).__name__)
+        if isinstance(node, DEF + (ast.Lambda,)):
+            if isinstance(node, DEF):
+                name(node.name, scopes)
+            return function(node, scopes, {})
+        if isinstance(node, COMPREHENSION):
+            inner = {n.id: n.id for g in node.generators for n in ast.walk(g.target) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
+            kept.append(inner)
+            write(node.generators[0].iter, scopes)
+            scopes = scopes + [inner]
+            for i, g in enumerate(node.generators):
+                write(g.target, scopes)
+                if i:
+                    write(g.iter, scopes)
+                several(g.ifs, scopes)
+                out.append(str(g.is_async))
+            for part in (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,):
+                write(part, scopes)
+            return
         for field, value in ast.iter_fields(node):
-            if field in SILENT or node is func and field == "name":
+            if field in SILENT:
                 continue
-            if isinstance(node, DEF) and field == "body" and ast.get_docstring(node, clean=False) is not None:
-                value = value[1:]
-            if field == "name" and isinstance(node, DEF + (ast.ExceptHandler,)) or field == "id" or field == "arg" and isinstance(node, ast.arg):
-                out.append(name(value))
+            if isinstance(node, ast.Name) or isinstance(node, ast.ExceptHandler) and field == "name" and value or field == CAPTURES.get(type(node).__name__) and value:
+                name(value, scopes)
+            elif isinstance(node, ast.alias) and field == "asname" and value:
+                name(value, scopes)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                for n in value:
+                    name(n, scopes)
             elif isinstance(value, ast.AST):
-                write(value)
+                write(value, scopes)
             elif isinstance(value, list):
-                out.append("[")
-                for v in value:
-                    if isinstance(v, ast.AST):
-                        write(v)
-                    else:
-                        out.append(repr(v))
-                out.append("]")
+                several(value, scopes)
             else:
                 out.append(repr(value))
 
-    write(func)
+    kept = []
+    size += 1
+    out.append(type(func).__name__)
+    function(func, [], {} if method else {func.name: func.name})
     return "\n".join(out), size
 
 

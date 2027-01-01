@@ -922,8 +922,7 @@ function readWithTypescript(ts, file, text) {
     if (n.kind === K.JsxText) literals.push([n.pos, n.end]);
     else if (template || n.kind === K.StringLiteral || n.kind === K.RegularExpressionLiteral) literals.push([n.getStart(sf), n.getEnd()]);
     if (ts.isFunctionLike(n) && n.body) {
-      const name = n.name?.getText(sf) ?? (n.parent && n.parent.name && n.parent.initializer === n ? n.parent.name.getText(sf) : 'unnamed');
-      found.push({ name, node: n, from: lineOf(n.getStart(sf)), to: lineOf(n.getEnd()) });
+      found.push({ name: functionName(ts, n, sf), node: n, from: lineOf(n.getStart(sf)), to: lineOf(n.getEnd()) });
     }
     ts.forEachChild(n, visit);
   };
@@ -934,7 +933,7 @@ function readWithTypescript(ts, file, text) {
     let lines = 0;
     for (let l = from; l <= to; l++) if (code.has(l) && !inText.has(l)) lines++;
     const args = name === 'unnamed' ? null : node.parameters.map((p) => `${p.dotDotDotToken ? '...' : ''}${p.name.getText(sf).replace(/\s+/g, ' ')}`);
-    return { file, line: from + 1, name, lines, end: to + 1, args, ...(args ? shape(node) : {}) };
+    return { file, line: from + 1, name, lines, span: [node.getStart(sf), node.getEnd()], args, ...(args ? shape(node) : {}) };
   });
   return { code, functions };
 }
@@ -947,66 +946,127 @@ function readWithTypescript(ts, file, text) {
 function shapes(ts, sf) {
   const K = ts.SyntaxKind;
   const tokens = []; // the whole file once; each function takes its stretch
-  const declared = [];
-  const visit = (n, parent) => {
-    if (n.kind >= K.FirstJSDocNode && n.kind <= K.LastJSDocNode) return;
-    if (ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isSatisfiesExpression?.(n)) return visit(n.expression, n);
-    if (ts.isIdentifier(n)) {
-      const own = (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent) || ts.isFunctionDeclaration(parent) || ts.isFunctionExpression(parent)) && parent.name === n;
-      if (own) declared.push({ at: n.getStart(sf), name: n.text });
-      const key = ts.isShorthandPropertyAssignment(parent) || (ts.isBindingElement(parent) && parent.name === n && !parent.propertyName && !parent.dotDotDotToken && ts.isObjectBindingPattern(parent.parent));
-      const fixed = (parent.name === n && !own && !key) || parent.propertyName === n || ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent);
-      tokens.push({ at: n.getStart(sf), text: key ? `${n.text}:` : fixed ? n.text : '', ref: fixed ? null : n.text });
-      return undefined;
+  const declared = new Map(); // name -> where it is declared, and the stretch it holds in
+  const put = (at, text, name = null) => tokens.push({ at, text, name });
+  const isBlock = (n) => ts.isBlock(n) || ts.isSourceFile(n) || ts.isCaseBlock(n) || ts.isForStatement(n) || ts.isForInStatement(n) || ts.isForOfStatement(n) || ts.isCatchClause(n) || ts.isModuleBlock(n);
+  /** The node a declared name holds in, or null when `id` does not declare a variable. */
+  const scopeOf = (id) => {
+    let d = id.parent;
+    if (d.name !== id) return null;
+    if (ts.isFunctionExpression(d)) return d;
+    const hoisted = ts.isFunctionDeclaration(d);
+    while (ts.isBindingElement(d)) d = d.parent.parent;
+    if (ts.isParameter(d)) return d.parent;
+    if (!hoisted && !ts.isVariableDeclaration(d)) return null;
+    const whole = !hoisted && ts.isVariableDeclarationList(d.parent) && (d.parent.flags & ts.NodeFlags.BlockScoped) === 0;
+    let n = d.parent;
+    while (n && !ts.isFunctionLike(n) && !ts.isSourceFile(n) && (whole || !isBlock(n))) n = n.parent;
+    return n;
+  };
+  const identifier = (n, at) => {
+    const parent = n.parent;
+    const scope = scopeOf(n);
+    if (scope) {
+      if (!declared.has(n.text)) declared.set(n.text, []);
+      declared.get(n.text).push({ id: n, from: scope.getStart(sf), to: scope.getEnd() });
     }
+    const both = ts.isShorthandPropertyAssignment(parent) || (ts.isBindingElement(parent) && parent.name === n && !parent.propertyName && !parent.dotDotDotToken && ts.isObjectBindingPattern(parent.parent));
+    const tag = (ts.isJsxOpeningElement(parent) || ts.isJsxClosingElement(parent) || ts.isJsxSelfClosingElement(parent)) && /^[a-z]/.test(n.text);
+    const fixed = (parent.name === n && !scope && !both) || parent.propertyName === n || tag || ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent);
+    if (fixed) put(at, n.text);
+    else put(at, both ? `${n.text}:` : '', n.text);
+  };
+  const plain = (n) => ts.isIdentifier(n) || ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) || ts.isCallExpression(n) || n.kind === K.ThisKeyword;
+  const visit = (n) => {
+    if (n.kind >= K.FirstJSDocNode && n.kind <= K.LastJSDocNode) return;
+    if (ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression?.(n)) return visit(n.expression);
+    if (ts.isParenthesizedExpression(n)) {
+      let inner = n.expression; // (a as any).b is a.b
+      while (ts.isAsExpression(inner) || ts.isNonNullExpression(inner) || ts.isTypeAssertionExpression(inner) || ts.isSatisfiesExpression?.(inner)) inner = inner.expression;
+      if (inner !== n.expression && plain(inner)) return visit(inner);
+    }
+    const at = n.getStart(sf);
+    if (ts.isIdentifier(n) && n.text !== '') return identifier(n, at);
     const children = n.getChildren(sf);
     if (children.length === 0) {
-      if (n.kind === K.SyntaxList || n.kind === K.SemicolonToken) return undefined;
-      const text = n.kind === K.StringLiteral ? JSON.stringify(n.text) : n.kind === K.JsxText ? n.text.replace(/\s+/g, ' ') : n.getText(sf);
-      if (text.trim() !== '') tokens.push({ at: n.getStart(sf), text, ref: null });
-      return undefined;
+      if (n.kind === K.OmittedExpression) put(at, 'hole');
+      else if (n.kind === K.JsxText) {
+        if (n.text.trim() !== '' || !n.text.includes('\n')) put(n.pos, `text ${n.text.replace(/\s+/g, ' ')}`);
+      } else if (n.kind === K.SemicolonToken) {
+        if (ts.isForStatement(n.parent)) put(at, ';');
+      } else if (n.kind === K.EmptyStatement) put(at, ';');
+      else if (n.kind !== K.SyntaxList) put(at, n.kind === K.StringLiteral ? JSON.stringify(n.text) : n.getText(sf).replace(/\r\n/g, '\n'));
+      return;
     }
     const typed = ts.isFunctionLike(n) || ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isPropertyDeclaration(n);
+    const generic = ts.isFunctionLike(n) ? n.typeParameters : ts.isCallExpression(n) || ts.isNewExpression(n) ? n.typeArguments : undefined;
+    const bare = ts.isArrowFunction(n) && !children.some((c) => c.kind === K.OpenParenToken); // x => y is (x) => y
     children.forEach((c, i) => {
       if (typed && n.type && (c === n.type || (c.kind === K.ColonToken && children[i + 1] === n.type))) return;
-      if (ts.isParameter(n) && c === n.questionToken) return;
-      if (ts.isFunctionLike(n) && n.typeParameters && c.pos < n.typeParameters.end + 1 && (c.kind === K.LessThanToken || c.kind === K.GreaterThanToken || c.pos === n.typeParameters.pos)) return;
-      visit(c, c.kind === K.SyntaxList ? n : n.kind === K.SyntaxList ? parent : n);
+      if ((typed && c === n.exclamationToken) || (ts.isParameter(n) && c === n.questionToken)) return;
+      if (generic && (c.pos === generic.pos || (c.kind === K.LessThanToken && children[i + 1]?.pos === generic.pos) || (c.kind === K.GreaterThanToken && children[i - 1]?.pos === generic.pos))) return;
+      const list = bare && c.kind === K.SyntaxList && children[i + 1]?.kind === K.EqualsGreaterThanToken;
+      if (list) put(c.getStart(sf), '(');
+      visit(c);
+      if (list) put(c.getEnd(), ')');
     });
-    return undefined;
+    // Where a statement ends matters (`return; go()` is not `return go()`), how that is written does not.
+    if (n.kind >= K.Block && n.kind <= K.LastStatement) put(n.getEnd(), ';');
   };
-  // A list's children have the list's owner as their parent.
-  const walk = (n) => visit(n, n.parent ?? n);
-  walk(sf);
-  const from = (list, pos) => {
-    let [low, high] = [0, list.length];
+  visit(sf);
+  const from = (pos) => {
+    let [low, high] = [0, tokens.length];
     while (low < high) {
       const mid = (low + high) >> 1;
-      if (list[mid].at < pos) low = mid + 1;
+      if (tokens[mid].at < pos) low = mid + 1;
       else high = mid;
     }
     return low;
   };
-  const between = (list, a, b) => list.slice(from(list, a), from(list, b));
+  const between = (n) => tokens.slice(from(n.getStart(sf)), from(n.getEnd()));
+  /** The declaration a name stands for at a place: the one with the smallest stretch around it. */
+  const meant = (name, at) => (declared.get(name) ?? []).filter((d) => d.from <= at && at < d.to).sort((a, b) => a.to - a.from - (b.to - b.from))[0];
   return (f) => {
-    const own = new Set(between(declared, f.getStart(sf), f.getEnd()).map((d) => d.name));
-    // A function may call itself by its own name; a method or a property cannot.
-    if (ts.isVariableDeclaration(f.parent)) own.add(f.parent.name.getText(sf));
+    const [start, end] = [f.getStart(sf), f.getEnd()];
+    const self = ts.isFunctionDeclaration(f) ? f.name : ts.isVariableDeclaration(f.parent) ? f.parent.name : null; // it may call itself
     const numbers = new Map();
     const write = (list) =>
       list
         .filter((t, i) => !(t.text === ',' && /^[)\]}]$/.test(list[i + 1]?.text ?? ')')))
-        .map(({ text, ref }) => {
-          if (ref === null || !own.has(ref)) return ref === null ? text : `${text}${ref}`;
-          if (!numbers.has(ref)) numbers.set(ref, numbers.size);
-          return `${text}#${numbers.get(ref)}`;
+        .map(({ at, text, name }) => {
+          if (name === null) return text;
+          const d = meant(name, at);
+          if (!d || (d.id !== self && (d.from < start || d.to > end))) return `${text}${name}`;
+          // Two declarations of one variable (`var x` twice, a function and its overloads) are one.
+          const key = `${d.from} ${d.to} ${name}`;
+          if (!numbers.has(key)) numbers.set(key, numbers.size);
+          return `${text}#${numbers.get(key)}`;
         });
-    const params = f.parameters.map((p) => write(between(tokens, p.getStart(sf), p.getEnd())).join(' '));
-    const body = write(between(tokens, f.body.getStart(sf), f.body.getEnd()));
-    const kind = `${f.modifiers?.some((m) => m.kind === K.AsyncKeyword) ? 'async' : ''}${f.asteriskToken ? '*' : ''}`;
-    return { size: body.length, shape: [kind, ...params, '=>', ...body].join('\n') };
+    const params = f.parameters.map((p) => write(between(p)).join(' '));
+    const inside = between(f.body);
+    const body = write(inside);
+    const kinds = (f.modifiers ?? []).filter((m) => m.kind === K.AsyncKeyword || m.kind === K.StaticKeyword || m.kind === K.Decorator).map((m) => m.getText(sf));
+    if (f.asteriskToken) kinds.push('*');
+    if (ts.isGetAccessor(f) || ts.isSetAccessor(f)) kinds.push(ts.isGetAccessor(f) ? 'get' : 'set');
+    // An arrow function takes `this` from where it stands.
+    if (ts.isArrowFunction(f) && inside.some((t) => t.text === 'this' || t.name === 'arguments')) kinds.push('arrow');
+    return { size: body.filter((t) => t !== ';').length, shape: [...kinds, ...params, '=>', ...body].join('\n') };
   };
 }
+
+/** The name of a function, as somebody reading the file would give it. */
+function functionName(ts, n, sf) {
+  if (n.name) return n.name.getText(sf);
+  const p = n.parent;
+  if (ts.isConstructorDeclaration(n)) return 'constructor';
+  if (ts.isFunctionDeclaration(n) || ts.isExportAssignment(p)) return 'default';
+  if (p.name && p.initializer === n) return p.name.getText(sf);
+  const set = ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === n;
+  return set && ts.isPropertyAccessExpression(p.left) ? p.left.name.text : 'unnamed';
+}
+
+/** Is function b inside function a of the same file? */
+const holds = (a, b) => a !== b && a.span[0] <= b.span[0] && a.span[1] >= b.span[1];
 
 /** Functions that are copies of each other, the most repeated code first. */
 function copies(functions) {
@@ -1019,7 +1079,7 @@ function copies(functions) {
   const copied = [...groups.values()].filter((g) => g.length > 1 && (g[0].size >= COPY_SIZE || g.length >= SMALL_COPY.places));
   const all = copied.flat();
   // A function inside a copied one is a copy too; the outer one says it.
-  const inner = (f) => all.some((g) => g !== f && g.file === f.file && g.size > f.size && g.line <= f.line && g.end >= f.end);
+  const inner = (f) => all.some((g) => g.file === f.file && holds(g, f));
   return copied
     .filter((g) => !g.every(inner))
     .map((g) => g.map(({ file, line, name, lines }) => ({ file, line, name, lines })).sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line)))
@@ -1349,12 +1409,13 @@ function listFunctions(jsFiles, pythonFiles, folders) {
     console.error(`measure: ${why}`);
   }
   const python = pythonFiles.length > 0 ? readPythonFiles(pythonFiles, folders).files : {};
+  for (const [f, x] of Object.entries(python)) if (x.error) console.error(`measure: could not be read: ${f} (${x.error})`);
   const lines = [];
   for (const [file, functions] of [
     ...(ts ? jsFiles.map((f) => [f, readWithTypescript(ts, f, readFileSync(f, 'utf8')).functions]) : []),
     ...Object.entries(python).map(([f, x]) => [f, x.functions]),
   ]) {
-    const top = functions.filter((f) => f.args && !functions.some((o) => o !== f && o.line <= f.line && o.end >= f.end && o.end - o.line > f.end - f.line));
+    const top = functions.filter((f) => f.args && !functions.some((o) => o.args && holds(o, f)));
     if (top.length > 0) lines.push(`${file}: ${top.map((f) => `${f.line} ${f.name}(${f.args.join(', ')})`).join('; ')}`);
   }
   if (lines.length === 0) throw new Fail(`no function found in ${folders.join(', ')}`);

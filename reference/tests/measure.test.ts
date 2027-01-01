@@ -1144,4 +1144,63 @@ describe('measure.mjs finds the same function in more than one place (v1.12)', (
     expect(r.code).toBe(2);
     expect(r.out).toContain('typescript');
   });
+  const f = (body: string, sig = 'a: any') => `export function f(${sig}) {\n  a.start("one", 1, 2, 3, 4, 5, 6);\n  ${body}\n}\n`;
+  it.each([
+    ['a return that ends and one that goes on', f('if (a.done) return; a.close(1);'), f('if (a.done) return a.close(1);')],
+    ['a return with the call on the next line', f('if (a.done) return\n  a.close(1)'), f('if (a.done) return a.close(1)')],
+    ['an if with nothing in it', f('if (a.done); a.close(1);'), f('if (a.done) a.close(1);')],
+    ['the parts of a for', f('for (; a.next(1);) a.x();'), f('for (;; a.next(1)) a.x();')],
+    ['one statement or two', f('let x = a.one(1); -b.two(x);'), f('let x = a.one(1) - b.two(x);')],
+    ['an outside name that an inner function also uses', f('read(a); return a.map((read: any) => read.id);'), f('remove(a); return a.map((remove: any) => remove.id);')],
+    ['an outside name that a block also uses', f('{ const total = 1; a.go(total); } return total;'), f('{ const count = 1; a.go(count); } return count;')],
+    ['an HTML tag and a variable of that name', f('const label = a.b; return <label>{label}</label>;'), f('const button = a.b; return <button>{button}</button>;')],
+    ['a space that shows', f('return <p><b/> <i/></p>;'), f('return <p><b/><i/></p>;')],
+    ['a hole in a list', f('return [,];'), f('return [];')],
+    ['decorators', `class K { @Get("/a") run(a) { a.start("one", 1, 2, 3, 4, 5, 6); } }\n`, `class K { @Delete("/b") run(a) { a.start("one", 1, 2, 3, 4, 5, 6); } }\n`],
+    ['static', `class K { static run(a) { a.start("one", 1, 2, 3, 4, 5, 6); } }\n`, `class K { run(a) { a.start("one", 1, 2, 3, 4, 5, 6); } }\n`],
+    ['whose this it is', `const r = () => { this.start("one", 1, 2, 3, 4, 5, 6); };\n`, `const r = function () { this.start("one", 1, 2, 3, 4, 5, 6); };\n`],
+  ])('tells apart: %s', (_name, a, b) => {
+    expect(names(js({ 'src/a.tsx': a, 'src/b.tsx': b }, '--json'))).toEqual([]);
+    expect(names(js({ 'src/a.tsx': a, 'src/b.tsx': a }, '--json'))).toHaveLength(1);
+  });
+  it.each([
+    ['semicolons', f('const x = a.b; return x;'), f('const x = a.b\n  return x')],
+    ['brackets around one argument', f('return a.map((x) => x.id);'), f('return a.map(x => x.id);')],
+    ['types', f('const m = new Map<string, number>(); (a as any).load(m); let b!: T; return b;'), f('const m = new Map(); a.load(m); let b; return b;')],
+    ['one name used in two places', f('{ const x = 1; a.go(x); } { const x = 2; a.go(x); }'), f('{ const x = 1; a.go(x); } { const y = 2; a.go(y); }')],
+    ['a function put on exports', `exports.f = function (a) { a.start("one", 1, 2, 3, 4, 5, 6); };\n`, `export default function (b) { b.start("one", 1, 2, 3, 4, 5, 6); }\n`],
+  ])('sees through: %s', (_name, a, b) => {
+    expect(names(js({ 'src/a.ts': a, 'src/b.ts': b }, '--json'))).toHaveLength(1);
+  });
+  const pf = (body: string, sig = 'a', deco = '') => `${deco}def f(${sig}):\n    a.start("one", 1, 2, 3, 4, 5, 6)\n    a.start("two", 1, 2, 3, 4, 5, 6)\n    ${body}\n`;
+  const twoPy = (a: string, b: string) => names(measure(null, ['--json', 'app'], write({ 'app/a.py': a, 'app/b.py': b })));
+  it.each([
+    ['an outside name that a comprehension also uses', pf('read(a); return [read.x for read in a]'), pf('drop(a); return [drop.x for drop in a]')],
+    ['an outside name that a lambda also uses', pf('read(a); return a.map(lambda read: read.x)'), pf('drop(a); return a.map(lambda drop: drop.x)')],
+    ['a default from outside', pf('return limit', 'a, limit=limit'), pf('return size', 'a, size=size')],
+    ['a decorator', pf('return app', 'a, app', '@app.get("/x")\n'), pf('return db', 'a, db', '@db.get("/x")\n')],
+    ['a global', pf('global n; n = 1'), pf('global m; m = 1')],
+  ])('Python tells apart: %s', (_name, a, b) => {
+    expect(twoPy(a, b)).toEqual([]);
+    expect(twoPy(a, a)).toHaveLength(1);
+  });
+  it.each([
+    ['types', pf('b: int = a.x; return b'), pf('b = a.x; return b')],
+    ['names of imports', pf('import numpy as np; return np.sum(a)'), pf('import numpy as n; return n.sum(a)')],
+    ['nonlocal', pf('x = 1\n    def g():\n        nonlocal x\n        x = 2\n    return g'), pf('y = 1\n    def h():\n        nonlocal y\n        y = 2\n    return h')],
+    ['names in a comprehension', pf('return {k: v for k, v in a if k}'), pf('return {x: y for x, y in a if x}')],
+  ])('Python sees through: %s', (_name, a, b) => {
+    expect(twoPy(a, b)).toHaveLength(1);
+  });
+  it('two functions on one line are two functions', () => {
+    const small = '{ return [1, 2, 3, 4, 5, 6, 7, 8, 9]; }';
+    const line = `export const big = () => { return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]; }; export const s = () => ${small};\n`;
+    expect(names(js({ 'src/a.ts': line, 'src/b.ts': line }, '--json'))).toHaveLength(2);
+  });
+  it('--functions looks inside a wrapper without a name, and says which Python file it could not read', () => {
+    expect(js({ 'src/a.ts': 'export default plugin(() => {\n  function setup(x: any) {\n    const deep = () => x;\n    return deep;\n  }\n});\n' }, '--functions').out).toBe('src/a.ts: 2 setup(x)\n');
+    const r = measure(null, ['--functions', 'app'], write({ 'app/a.py': 'def f(x):\n    return x\n', 'app/bad.py': 'def (\n' }));
+    expect(r.out).toContain('app/a.py: 1 f(x)\n');
+    expect(r.out).toContain('could not be read: app/bad.py');
+  });
 });
