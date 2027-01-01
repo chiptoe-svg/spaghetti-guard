@@ -687,7 +687,7 @@ describe('measure.mjs on Python (v1.9.1)', () => {
   it('says so when there is no python to read it with', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'measure-nopy-'));
     write({ 'app/a.py': 'x = 1\n' })(dir);
-    const r = spawnSync(process.execPath, [SCRIPT, 'app'], { cwd: dir, encoding: 'utf8', env: { PATH: dir } });
+    const r = spawnSync(process.execPath, [SCRIPT, 'app'], { cwd: dir, encoding: 'utf8', env: { PATH: dir } as unknown as NodeJS.ProcessEnv });
     expect(r.status).toBe(2);
     expect(r.stderr).toMatch(/python3 was not found/);
   });

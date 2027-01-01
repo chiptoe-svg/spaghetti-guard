@@ -9,7 +9,9 @@
 
 Nothing to copy again unless you run the bundled tests (`measure.mjs`, `measure_python.py` and `tests/measure.test.ts` belong together). The guards did not change.
 
-An independent review found that the first version took some functions for copies that behave differently (a `return;` before a call, an outside name that an inner function also uses, decorators, HTML tags). Fixed, each with a test.
+Fixed: a line in `tests/measure.test.ts` that failed the type check in Next.js repos (#27). Copy that file again if the repo type-checks `tests/arch`.
+
+An independent review in two rounds found that the first version took some functions for copies that behave differently (a `return;` before a call, an outside name that an inner function also uses, decorators, HTML tags, brackets around a cast). Fixed, each with a test.
 
 ## v1.11.2 (2027-01-01)
 
