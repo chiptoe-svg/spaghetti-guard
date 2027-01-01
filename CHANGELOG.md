@@ -4,14 +4,17 @@
 
 **Finding the same function written more than once** (#4, suggestion 3):
 - **`measure.mjs` lists copied functions,** in TypeScript, JavaScript and Python, whatever their formatting, comments, types and own variable names. A plain JavaScript repo can use the `typescript` in the skill's own folder (`npm ci` there). In `--json`: `duplicates`. It changes neither the pick nor the `also:` line.
+- **It points at what to read first:** the exported copy, a file that imports the other copy already, and names that each file seems to define in its own way. Functions shared by the same files are one line, generated files are counted apart, and the report says "not checked" when `typescript` cannot be used.
 - **New: `duplicates.md`,** for the ones written differently, and for when a copy should stay a copy.
-- **New option: `--functions`** lists every named function with its arguments.
+- **New option: `--functions`** lists named functions, one per line, with arguments and length.
+
+Eight repos tried an early version before the release (#19 to #26). The hints and much of the guide come from their reports.
 
 Nothing to copy again unless you run the bundled tests (`measure.mjs`, `measure_python.py` and `tests/measure.test.ts` belong together). The guards did not change.
 
 Fixed: a line in `tests/measure.test.ts` that failed the type check in Next.js repos (#27). Copy that file again if the repo type-checks `tests/arch`.
 
-An independent review in two rounds found that the first version took some functions for copies that behave differently (a `return;` before a call, an outside name that an inner function also uses, decorators, HTML tags, brackets around a cast). Fixed, each with a test.
+An independent review in three rounds found that the first version took some functions for copies that behave differently (a `return;` before a call, an outside name that an inner function also uses, decorators, HTML tags, brackets around a cast), and that a large Python table could stop the script. Fixed, each with a test.
 
 ## v1.11.2 (2027-01-01)
 

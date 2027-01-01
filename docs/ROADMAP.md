@@ -61,7 +61,8 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 
 - **Why not jscpd for this:** it was the plan, and it misses short helpers, which are what agents write again. Of the 17 groups found on NanoClaw it caught 3 at 50 tokens, and 12 at 30 tokens in a list of 304 pairs. It stays in the guide for copied blocks inside functions. The measuring step already parses every function, so comparing them needs nothing installed.
 - **Written differently:** a list of names and arguments, grouped by a Claude session, then read. 9 of 17 groups in one trial were the same job. Embeddings were not tried; the list was small enough to read.
-- **Still open:** how often a listed copy is worth merging. Only the trial repo's groups were read.
+- **Nine trials** (#19 to #26 and NanoClaw): about a quarter of the listed copies were worth merging, and the real bugs all came from the second step. Results in `duplicates.md`.
+- **Asked for and not built:** a saved list of copies to leave alone, a tier for copies that differ in one token, printing a function's code by name, and leaving out test data folders (use `--ignore`). Each came up once or twice; build one when it keeps coming up.
 
 ## 4. Dead code (later, as a report)
 

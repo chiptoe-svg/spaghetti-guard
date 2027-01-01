@@ -12,6 +12,7 @@ A function's lines also leave out the inside of long strings (an SQL query, an H
 measure.mjs does for template text.
 """
 import ast
+import hashlib
 import io
 import json
 import os
@@ -75,7 +76,8 @@ def code_lines(text, tree):
     return code, inside
 
 
-def functions(tree, code, inside, shapes=False):
+def functions(tree, code, inside, meanings=None):
+    """Sizes; with `meanings` (what the names at the top of the file stand for) also what each does."""
     out = []
     todo = [(tree, "")]  # a list, not recursion: generated code can be nested very deep
     while todo:
@@ -84,16 +86,16 @@ def functions(tree, code, inside, shapes=False):
             if isinstance(child, DEF):
                 span = range(child.lineno, child.end_lineno + 1)
                 out.append({"name": prefix + child.name, "line": child.lineno, "lines": sum(1 for n in span if n in code and n not in inside)})
-                if shapes:
+                if meanings is not None:
                     a = child.args
                     stars = {id(a.vararg): "*", id(a.kwarg): "**"}
                     args = [stars.get(id(x), "") + x.arg for x in arguments(a)]
                     # Places in the file that can be compared, as a position in the text would be.
                     span = [child.lineno * 100_000 + child.col_offset, child.end_lineno * 100_000 + child.end_col_offset]
                     out[-1].update(span=span, args=args)
-                found = shape(child, isinstance(node, ast.ClassDef)) if shapes else None
+                found = shape(child, isinstance(node, ast.ClassDef)) if meanings is not None else None
                 if found:
-                    out[-1].update(shape=found[0], size=found[1])
+                    out[-1].update(shape=found[0], size=found[1], outside={n: {"text": meanings[n]} for n in found[2] if n in meanings and n not in prefix.split(".")})
             named = isinstance(child, DEF + (ast.ClassDef,))
             todo.append((child, prefix + child.name + "." if named else prefix))
     return sorted(out, key=lambda f: f["line"])
@@ -147,7 +149,7 @@ def names_in(body):
 
 
 def shape(func, method):
-    """(what a function does, as text that is the same for a copy of it; its size in syntax nodes).
+    """(what a function does, as text that is the same for a copy of it; its size in syntax nodes; names from outside).
 
     Leaves out the docstring and annotations, and numbers the function's own variables. Names from
     outside stay. None for a stub, and for a function that holds a class, whose names are not variables.
@@ -155,7 +157,7 @@ def shape(func, method):
     body = func.body[1:] if ast.get_docstring(func, clean=False) is not None else func.body
     if all(is_stub(n) for n in body) or any(isinstance(n, ast.ClassDef) for n in ast.walk(func)):
         return None
-    numbers, out, size = {}, [], 0
+    numbers, out, size, outside = {}, [], 0, set()
 
     def name(text, scopes):
         for scope in reversed(scopes):
@@ -166,6 +168,7 @@ def shape(func, method):
             out.append("#%d" % numbers.setdefault((id(scope), text), len(numbers)))
             return
         out.append(str(text))
+        outside.add(text)
 
     def several(nodes, scopes):
         out.append("[")
@@ -243,7 +246,46 @@ def shape(func, method):
     size += 1
     out.append(type(func).__name__)
     function(func, [], {} if method else {func.name: func.name})
-    return "\n".join(out), size
+    return "\n".join(out), size, outside
+
+
+def short(text):
+    """Stands for a text that is only compared: it goes out once for every function that uses it."""
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def meanings(tree, file, modules):
+    """What each name at the top of a file stands for: an import, or the code that defines it."""
+    out = {}
+    folder = os.path.relpath(os.path.dirname(file) or ".", modules.roots(file)[0] or ".")
+    here = [] if folder == "." else folder.split(os.sep)
+
+    def add(name, text):
+        out[name] = out[name] + "\n" + text if name in out else text
+
+    todo = list(tree.body)[::-1]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.ImportFrom):
+            base = here[: len(here) - node.level + 1] if node.level else []
+            for a in node.names:
+                add(a.asname or a.name, "import %s %s" % (".".join(base + ([node.module] if node.module else [])), a.name))
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                add(a.asname or a.name.split(".")[0], "import " + (a.name if a.asname else a.name.split(".")[0]))
+        elif isinstance(node, DEF + (ast.ClassDef,)):
+            found = shape(node, False) if isinstance(node, DEF) else None
+            add(node.name, short(found[0] if found else ast.dump(node)))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            value = short(ast.dump(node.value)) if node.value else ""
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                for n in ast.walk(target):
+                    if isinstance(n, ast.Name):
+                        add(n.id, value)
+        elif isinstance(node, (ast.If, ast.Try, ast.With)):
+            inside = list(node.body) + [x for h in getattr(node, "handlers", []) for x in h.body] + getattr(node, "orelse", []) + getattr(node, "finalbody", [])
+            todo.extend(inside[::-1])
+    return out
 
 
 class Modules:
@@ -497,7 +539,7 @@ def main():
                 text = f.read()
             tree = ast.parse(text)
             code, inside = code_lines(text, tree)
-            sizes[file] = {"lines": len(code), "functions": functions(tree, code, inside, shapes=True)}
+            sizes[file] = {"lines": len(code), "functions": functions(tree, code, inside, meanings=meanings(tree, file, modules))}
             deps = dependencies(file, tree, modules)
         except (SyntaxError, ValueError, LookupError, RecursionError, MemoryError, OSError, tokenize.TokenError) as e:
             if text is None:

@@ -1090,7 +1090,7 @@ describe('measure.mjs finds the same function in more than one place (v1.12)', (
     const r = js(list, '--json');
     expect(names(r)).toEqual([['src/a.ts:clean', 'src/b.ts:slug', 'src/c.tsx:slug']]);
     expect(r.json().duplicates.groups[0].places[0]).toMatchObject({ file: 'src/a.ts', line: 1, lines: 4 });
-    expect(js(list).out).toMatch(/^same function in more than one place: 1, 3 copies in all.*duplicates\.md.*\n  clean: 3 places, 4 lines: src\/a\.ts:1, src\/b\.ts:1 \(slug\), src\/c\.tsx:2 \(slug\)$/m);
+    expect(js(list).out).toMatch(/^same function in more than one place: 1, 3 copies in all.*duplicates\.md.*\n  clean: 3 places, 4 lines: src\/a\.ts:1 \(exported\), src\/b\.ts:1 \(slug\), src\/c\.tsx:2 \(slug\)$/m);
   });
   it.each([
     ['another value', clean.replace('40', '50')],
@@ -1138,9 +1138,9 @@ describe('measure.mjs finds the same function in more than one place (v1.12)', (
     const list = { 'src/a.ts': 'export function one(a: string, { b, c }: X, ...rest: T[]) {\n  const inner = () => a;\n  return inner() + b + c + rest;\n}\nexport const two = async (x = 1) => x;\n[1].map((v) => v);\nclass K {\n  three() { return 1; }\n}\n', 'src/b.ts': 'export const n = 1;\n' };
     const r = js(list, '--functions');
     expect(r.code).toBe(0);
-    expect(r.out).toBe('src/a.ts: 1 one(a, { b, c }, ...rest); 5 two(x); 8 three()\n');
+    expect(r.out).toBe('src/a.ts:1 one(a, { b, c }, ...rest)  4 lines, exported\nsrc/a.ts:5 two(x)  1 line, exported\nsrc/a.ts:8 three()  1 line\n');
     const py = measure(null, ['--functions', 'app'], write({ 'app/a.py': 'class C:\n    def go(self, a, *b, c=1, **d):\n        def inner():\n            pass\n\nasync def f(x: int):\n    return x\n' }));
-    expect(py.out).toBe('app/a.py: 2 C.go(self, a, *b, c, **d); 6 f(x)\n');
+    expect(py.out).toBe('app/a.py:2 C.go(self, a, *b, c, **d)  3 lines\napp/a.py:6 f(x)  2 lines\n');
   });
   it('--functions without typescript says why there is no list', () => {
     const g = cruise({ 'src/a.ts': [] });
@@ -1157,7 +1157,7 @@ describe('measure.mjs finds the same function in more than one place (v1.12)', (
     write({ 'src/a.js': 'function f(a) { return a; }\nmodule.exports = { f };\n', 'src/b.mjs': 'export const g = (b) => b;\n', 'src/c.jsx': 'export function H({ x }) { return <b>{x}</b>; }\n' })(repo);
     rmSync(path.join(repo, 'node_modules'));
     const r = spawnSync('node', [path.join(beside, 'measure.mjs'), '--functions', 'src'], { cwd: repo, encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
-    expect(r.stdout).toBe('src/a.js: 1 f(a)\nsrc/b.mjs: 1 g(b)\nsrc/c.jsx: 1 H({ x })\n');
+    expect(r.stdout).toBe('src/a.js:1 f(a)  1 line, exported\nsrc/b.mjs:1 g(b)  1 line, exported\nsrc/c.jsx:1 H({ x })  1 line, exported\n');
   });
   const f = (body: string, sig = 'a: any') => `export function f(${sig}) {\n  a.start("one", 1, 2, 3, 4, 5, 6);\n  ${body}\n}\n`;
   it.each([
@@ -1172,6 +1172,7 @@ describe('measure.mjs finds the same function in more than one place (v1.12)', (
     ['a space that shows', f('return <p><b/> <i/></p>;'), f('return <p><b/><i/></p>;')],
     ['brackets that end an optional chain', f('return (a?.b as any).c;'), f('return a?.b.c;')],
     ['what new is called on', f('return new (a.b() as any)(1);'), f('return new a.b()(1);')],
+    ['a part of what new is called on', f('return new (a.b() as any).C(1);'), f('return new a.b().C(1);')],
     ['a hole and a variable called hole', f('return [a, , 1];'), f('return [a, hole, 1];')],
     ['a space before text and a line break before it', f('return <p><b/> foo</p>;'), f('return <p><b/>\n  foo</p>;')],
     ['constructors, which depend on their class', 'class K extends A { constructor(a) { super(a); a.start("one", 1, 2, 3, 4, 5, 6); } run(a) { a.start("one", 1, 2, 3, 4, 5, 6); } }\n', 'class K extends B { constructor(a) { super(a); a.start("one", 1, 2, 3, 4, 5, 6); } }\n'],
@@ -1224,10 +1225,118 @@ describe('measure.mjs finds the same function in more than one place (v1.12)', (
     const line = `export const big = () => { return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]; }; export const s = () => ${small};\n`;
     expect(names(js({ 'src/a.ts': line, 'src/b.ts': line }, '--json'))).toHaveLength(2);
   });
+  it('--functions can be cut short with head', () => {
+    const repo = mkdtempSync(path.join(tmpdir(), 'measure-head-'));
+    write({ 'app/a.py': Array.from({ length: 20000 }, (_, i) => `def f${i}(a):\n    return a\n`).join('') })(repo);
+    const r = spawnSync('bash', ['-c', `node "${SCRIPT}" --functions app | head -1; echo "${'$'}{PIPESTATUS[0]}"`], { cwd: repo, encoding: 'utf8' });
+    expect(r.stdout).toBe('app/a.py:1 f0(a)  2 lines\n0\n');
+    expect(r.stderr).toBe('');
+  });
   it('--functions looks inside a wrapper without a name, and says which Python file it could not read', () => {
-    expect(js({ 'src/a.ts': 'export default plugin(() => {\n  function setup(x: any) {\n    const deep = () => x;\n    return deep;\n  }\n});\n' }, '--functions').out).toBe('src/a.ts: 2 setup(x)\n');
+    expect(js({ 'src/a.ts': 'export default plugin(() => {\n  function setup(x: any) {\n    const deep = () => x;\n    return deep;\n  }\n});\n' }, '--functions').out).toBe('src/a.ts:2 setup(x)  4 lines\n');
     const r = measure(null, ['--functions', 'app'], write({ 'app/a.py': 'def f(x):\n    return x\n', 'app/bad.py': 'def (\n' }));
-    expect(r.out).toContain('app/a.py: 1 f(x)\n');
+    expect(r.out).toContain('app/a.py:1 f(x)  2 lines\n');
     expect(r.out).toContain('could not be read: app/bad.py');
+  });
+  it('longer functions come first, whatever the number of copies', () => {
+    const short = (n: string) => `function ${n}(a) { return [a, 1, 2, 3, 4, 5, 6, 7, 8]; }\n`;
+    const r = js({ 'src/a.ts': clean + short('x'), 'src/b.ts': clean + short('y'), 'src/c.ts': short('z') + short('q') + short('w') + short('v') + short('u') }, '--json').json().duplicates.groups;
+    expect(r.map((g: any) => [g.lines, g.places.length])).toEqual([[4, 2], [1, 7]]);
+    expect(r[0].size).toBeGreaterThan(18);
+  });
+  it('functions shared by the same files are one line, and generated files are kept apart', () => {
+    const many = ['one', 'two', 'three'].map((n, i) => clean.replace('clean', n).replace('40', String(40 + i))).join('');
+    const same = js({ 'src/a.ts': many, 'src/b.ts': many });
+    expect(same.out).toMatch(/^same function in more than one place: 3, 6 copies/m);
+    expect(same.out).toMatch(/^  3 functions, 12 lines, in the same files: src\/a\.ts, src\/b\.ts \(one, two, three\)$/m);
+    for (const list of [{ 'src/a.ts': many, 'src/a.generated.ts': many }, { 'src/a.ts': many, 'src/b.ts': `// Generated by build.mjs. Do not edit.\n${many}` }, { 'src/a.ts': many, 'src/generated/b.ts': many }]) {
+      const r = js(list as unknown as Record<string, string>);
+      expect(r.out).toMatch(/^same function in more than one place: 0; 3 more have a copy in a generated file/m);
+      expect(r.out).not.toContain('in the same files');
+      expect(js(list as unknown as Record<string, string>, '--json').json().duplicates).toMatchObject({ functions: 0, extraLines: 0, generated: 3, groups: [{ generated: true }, { generated: true }, { generated: true }] });
+    }
+  });
+  it('says which outside names do not mean the same in each file', () => {
+    const use = 'export function f(a) {\n  const x = KEYS[a.name] ?? clean(a.name);\n  return helper(x, 1, 2, 3, 4, 5);\n}\n';
+    const differs = (a: string, b: string, more: Record<string, string> = {}) => js({ 'src/a.ts': a + use, 'src/b.ts': b + use, ...more }, '--json').json().duplicates.groups.map((g: any) => g.differs ?? []);
+    expect(differs('const KEYS = { a: 1 };\n', 'const KEYS = { a: 2 };\n')).toEqual([['KEYS']]);
+    expect(differs('const KEYS = { a: 1 };\n', 'const KEYS = {a:1}; // same\n')).toEqual([[]]);
+    expect(differs("import { KEYS } from './k';\n", "import { KEYS } from './k.js';\n")).toEqual([[]]);
+    expect(differs("import { KEYS } from './k';\n", "import { KEYS } from './other';\n")).toEqual([['KEYS']]);
+    expect(differs("import { KEYS } from './k';\n", "import { ALL as KEYS } from './k';\n")).toEqual([['KEYS']]);
+    expect(differs('function helper(x) { return x; }\n', 'function helper(x) { return -x; }\n')).toEqual([['helper']]);
+    expect(differs('const KEYS = { a: 1 };\n', '')).toEqual([['KEYS']]);
+    expect(js({ 'src/a.ts': `const KEYS = 1;\n${use}`, 'src/b.ts': `const KEYS = 2;\n${use}` }).out).toMatch(/^  f: 2 places.*; not the same in each file: KEYS$/m);
+  });
+  it('Python: says the same', () => {
+    const use = 'def f(a):\n    x = KEYS.get(a.name) or clean(a.name)\n    y = helper(x, 1, 2, 3, 4, 5)\n    return [y, x, a]\n';
+    const differs = (a: string, b: string) => measure(null, ['--json', 'src'], write({ 'src/app/__init__.py': '', 'src/app/k.py': '', 'src/app/a.py': a + use, 'src/app/b.py': b + use })).json().duplicates.groups.map((g: any) => g.differs ?? []);
+    expect(differs('KEYS = {"a": 1}\n', 'KEYS = {"a": 2}\n')).toEqual([['KEYS']]);
+    expect(differs('KEYS = {"a": 1}\n', 'KEYS = {"a":1}  # same\n')).toEqual([[]]);
+    expect(differs('from app.k import KEYS\n', 'from .k import KEYS\n')).toEqual([[]]);
+    expect(differs('from app.k import KEYS\n', 'from app.j import KEYS\n')).toEqual([['KEYS']]);
+    expect(differs('try:\n    from app.k import KEYS\nexcept ImportError:\n    KEYS = {}\n', 'from app.k import KEYS\n')).toEqual([['KEYS']]);
+    expect(differs('def helper(x):\n    return x\n', 'def helper(x):\n    return -x\n')).toEqual([['helper']]);
+  });
+  it('marks the exported copy, and a file that imports the other copy already', () => {
+    const g = cruise({ 'src/a.ts': [], 'src/b.ts': ['src/a.ts'], 'src/c.ts': [] });
+    const list = { 'src/a.ts': clean, 'src/b.ts': clean.replace('export ', ''), 'src/c.ts': `${clean.replace('export ', '')}export { clean };\n` };
+    const r = measure(g, ['--json', 'src'], write(list)).json().duplicates.groups[0];
+    expect(r.places).toEqual([
+      { file: 'src/a.ts', line: 1, name: 'clean', lines: 4, exported: true },
+      { file: 'src/b.ts', line: 1, name: 'clean', lines: 4, exported: false, imports: ['src/a.ts'] },
+      { file: 'src/c.ts', line: 1, name: 'clean', lines: 4, exported: true },
+    ]);
+    expect(measure(g, ['src'], write(list)).out).toMatch(/^  clean: 3 places, 4 lines: src\/a\.ts:1 \(exported\), src\/b\.ts:1, src\/c\.ts:1 \(exported\); src\/b\.ts already imports src\/a\.ts$/m);
+  });
+  it('says "not checked" instead of nothing when typescript cannot be used', () => {
+    const broken = (d: string) => {
+      write({ 'src/a.ts': clean, 'src/b.ts': clean })(d);
+      rmSync(path.join(d, 'node_modules'));
+      write2(d);
+    };
+    const write2 = (d: string) => {
+      mkdirSync(path.join(d, 'node_modules/typescript'), { recursive: true });
+      writeFileSync(path.join(d, 'node_modules/typescript/index.js'), 'exports.version = "7.0.0";\n'); // all that TypeScript 7 exports
+    };
+    const g = cruise({ 'src/a.ts': [], 'src/b.ts': [] });
+    expect(measure(g, ['src'], broken).out).toMatch(/^same function in more than one place: not checked/m);
+    expect(measure(g, ['--json', 'src'], broken).json().duplicates).toBeNull();
+  });
+  it.each([
+    ['src/token-gen.ts', ''],
+    ['src/id_gen.ts', ''],
+    ['src/b.ts', '// Runs the code generated by the model in a sandbox.\n'],
+    ['src/b.ts', '// Helpers. Do not edit the order of the exports.\n'],
+    ['src/b.ts', '/**\n * Sends the PDF generated from the order.\n */\n'],
+  ])('%s is not taken for a generated file: %s', (file, head) => {
+    expect(js({ 'src/a.ts': clean, [file]: head + clean }, '--json').json().duplicates).toMatchObject({ functions: 2, generated: 0 });
+  });
+  it.each(['// @generated\n', '// Code generated by protoc. DO NOT EDIT.\n', '/* This file was automatically generated by x. */\n', '// This file is auto-generated from schema.json\n', '// AUTO-GENERATED FILE, do not modify by hand\n'])('is taken for a generated file: %s', (head) => {
+    expect(js({ 'src/a.ts': clean, 'src/b.ts': head + clean }, '--json').json().duplicates).toMatchObject({ functions: 0, generated: 1 });
+  });
+  it('a generated copy does not hide two written by hand', () => {
+    const d = js({ 'src/a.ts': clean, 'src/b.ts': clean, 'src/a.generated.ts': clean }, '--json').json().duplicates;
+    expect(d).toMatchObject({ functions: 2, generated: 0 });
+    expect(d.groups[0].places.map((p: any) => p.file)).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+  it('names that mean the same, written in another way, are not pointed at', () => {
+    const use = 'export function f(a) {\n  const x = fs.read(a.name) ?? clean(a.name);\n  return helper(x, 1, 2, 3, 4, 5);\n}\n';
+    const differs = (a: string, b: string, g?: object) => measure(g ?? cruise({ 'src/a.ts': [], 'src/b.ts': [] }), ['--json', 'src'], write({ 'src/a.ts': a + use, 'src/b.ts': b + use })).json().duplicates.groups.find((x: any) => x.places[0].name === 'f').differs ?? [];
+    expect(differs("import fs from 'fs';\n", "import * as fs from 'node:fs';\n")).toEqual([]);
+    expect(differs('function helper(x: any) { return x; }\n', '/** Doc. */\nexport const helper = (y) => { return y; };\n')).toEqual([]);
+    expect(differs('const fs = { a: 1 };\n', 'export const fs: T = { a: 1 };\n')).toEqual([]);
+    expect(differs('export const fs = { a: 1 };\n', "import { fs } from './a';\n", { summary: {}, modules: [{ source: 'src/a.ts', dependencies: [] }, { source: 'src/b.ts', dependencies: [{ module: './a', resolved: 'src/a.ts', dependencyTypes: ['local', 'import'] }] }] })).toEqual([]);
+    const py = (b: string, c = '') => measure(null, ['--json', 'app'], write({ 'app/a.py': `def helper(x):\n    return x\n${PY}`, 'app/b.py': `${b}${PY}${c}` })).json().duplicates.groups[0].differs ?? [];
+    const PY = 'class K:\n    def f(self, a):\n        x = helper(a.name, 1, 2, 3, 4, 5)\n        return [x, a, K, 1, 2, 3]\n';
+    expect(py('def helper(y: int) -> int:\n    """Doc."""\n    return y\n', '    other = 1\n')).toEqual([]);
+  });
+  it('a big table that many Python functions read does not blow up the report', () => {
+    const table = `T = {${Array.from({ length: 20000 }, (_, i) => `"k${i}": ${i}`).join(', ')}}\n`;
+    const r = measure(null, ['--json', 'app'], write({ 'app/a.py': table + Array.from({ length: 600 }, (_, i) => `def f${i}(a):\n    return T[a] + ${i}\n`).join('') }));
+    expect(r.code, r.out.slice(0, 300)).toBe(0);
+  });
+  it('export default f marks f as exported', () => {
+    expect(js({ 'src/a.ts': 'function f(a) { return a; }\nexport default f;\n' }, '--functions').out).toBe('src/a.ts:1 f(a)  1 line, exported\n');
   });
 });

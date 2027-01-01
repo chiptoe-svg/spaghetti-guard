@@ -42,7 +42,7 @@ Agents add tests with almost every change, and nothing pushes them to remove any
 
 ## The same helper, written again
 
-Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. In the trial repo that turned up several readers of the same settings file that disagreed about what it says.
+Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. Running those side by side on awkward input is what found the real bugs in the trials.
 
 ## What the full guard does (spaghetti between files)
 

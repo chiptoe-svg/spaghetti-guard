@@ -9,7 +9,7 @@
 // Exit 0 with a report, 2 when it could not measure (no folders, a depcruise error, zero modules, no python3).
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -587,7 +587,7 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
   return {
     files: files.length,
     limits,
-    duplicates: copied && { functions: copied.reduce((n, g) => n + g.places.length, 0), extraLines: copied.reduce((n, g) => n + g.extraLines, 0), groups: copied },
+    duplicates: copied && countCopies(copied),
     onlyTests: { files: unused.length, lines: unused.reduce((n, f) => n + f.lines, 0), list: unused, named: found.filter((x) => x.namedIn), ...(alone.skipped > 0 ? { notJudged: alone.skipped } : {}), ...(alone.searched ? {} : { searched: false }) },
     gitIgnoredLeftOut,
     testFilesLeftOut,
@@ -933,11 +933,29 @@ function readWithTypescript(ts, file, text) {
   visit(sf);
   const code = codeLines(text, literals.sort((a, b) => a[0] - b[0]));
   const shape = shapes(ts, sf);
+  const listed = new Set(sf.statements.filter((n) => ts.isExportDeclaration(n) && !n.moduleSpecifier && n.exportClause && ts.isNamedExports(n.exportClause)).flatMap((n) => n.exportClause.elements.map((e) => (e.propertyName ?? e.name).text)));
+  for (const n of sf.statements) if (ts.isExportAssignment(n) && ts.isIdentifier(n.expression)) listed.add(n.expression.text);
+  const isExported = (n, name) => {
+    const p = n.parent;
+    if (ts.isExportAssignment(p) || n.modifiers?.some((m) => m.kind === K.ExportKeyword)) return true;
+    if (ts.isBinaryExpression(p)) return /^(?:module\.)?exports\b/.test(p.left.getText(sf));
+    const statement = ts.isVariableDeclaration(p) ? p.parent.parent : n;
+    if (statement.parent !== sf) return false;
+    return listed.has(name) || inExports.has(name) || !!statement.modifiers?.some((m) => m.kind === K.ExportKeyword);
+  };
+  const inExports = new Set(); // module.exports = { a, b: c }
+  for (const n of sf.statements) {
+    const e = ts.isExpressionStatement(n) && ts.isBinaryExpression(n.expression) ? n.expression : null;
+    if (!e || !/^(?:module\.)?exports\b/.test(e.left.getText(sf))) continue;
+    if (ts.isIdentifier(e.right)) inExports.add(e.right.text);
+    if (ts.isObjectLiteralExpression(e.right)) for (const x of e.right.properties) if (ts.isShorthandPropertyAssignment(x)) inExports.add(x.name.text);
+      else if (ts.isPropertyAssignment(x) && ts.isIdentifier(x.initializer)) inExports.add(x.initializer.text);
+  }
   const functions = found.map(({ name, node, from, to }) => {
     let lines = 0;
     for (let l = from; l <= to; l++) if (code.has(l) && !inText.has(l)) lines++;
     const args = name === 'unnamed' ? null : node.parameters.map((p) => `${p.dotDotDotToken ? '...' : ''}${p.name.getText(sf).replace(/\s+/g, ' ')}`);
-    return { file, line: from + 1, name, lines, span: [node.getStart(sf), node.getEnd()], args, ...(args && name !== 'constructor' ? shape(node) : {}) };
+    return { file, line: from + 1, name, lines, span: [node.getStart(sf), node.getEnd()], args, exported: isExported(node, name), ...(args && name !== 'constructor' ? shape(node) : {}) };
   });
   return { code, functions };
 }
@@ -988,7 +1006,9 @@ function shapes(ts, sf) {
       let inner = n.expression; // (a as any).b is a.b
       while (ts.isAsExpression(inner) || ts.isNonNullExpression(inner) || ts.isTypeAssertionExpression(inner) || ts.isSatisfiesExpression?.(inner)) inner = inner.expression;
       // Not where the brackets mean something: (a?.b as any).c fails on a missing a, a?.b.c does not.
-      const needed = (inner.flags & ts.NodeFlags.OptionalChain) !== 0 || ts.isNewExpression(n.parent);
+      let [called, part] = [n.parent, n]; // new (a.b() as any).C() is not new a.b().C()
+      while ((ts.isPropertyAccessExpression(called) || ts.isElementAccessExpression(called) || ts.isNonNullExpression(called)) && called.expression === part) [called, part] = [called.parent, called];
+      const needed = (inner.flags & ts.NodeFlags.OptionalChain) !== 0 || (ts.isNewExpression(called) && called.expression === part);
       if (inner !== n.expression && plain(inner) && !needed) return visit(inner);
     }
     const at = n.getStart(sf);
@@ -1032,7 +1052,16 @@ function shapes(ts, sf) {
     return low;
   };
   const between = (n) => tokens.slice(from(n.getStart(sf)), from(n.getEnd()));
-  for (const list of declared.values()) list.sort((a, b) => a.from - b.from || b.to - a.to);
+  for (const list of declared.values()) {
+    list.sort((a, b) => a.from - b.from || b.to - a.to);
+    // Stretches lie inside each other or apart, so each needs only the next one around it.
+    const open = [];
+    for (const d of list) {
+      while (open.length > 0 && open[open.length - 1].to <= d.from) open.pop();
+      d.around = open[open.length - 1] ?? null;
+      open.push(d);
+    }
+  }
   /** The declaration inside [start, end] that a name stands for at a place: the nearest one around it. */
   const meant = (name, at, start, end) => {
     const list = declared.get(name) ?? [];
@@ -1042,20 +1071,62 @@ function shapes(ts, sf) {
       if (list[mid].from <= at) low = mid + 1;
       else high = mid;
     }
-    for (let i = low - 1; i >= 0 && list[i].from >= start; i--) if (at < list[i].to && list[i].to <= end) return list[i];
+    for (let d = list[low - 1]; d && d.from >= start; d = d.around) if (at < d.to && d.to <= end) return d;
     return null;
   };
-  return (f) => {
+  const atTop = new Map(); // names that stand for an import, a class or an enum
+  for (const n of sf.statements) {
+    if (ts.isImportDeclaration(n) && n.importClause) {
+      const spec = n.moduleSpecifier.text;
+      const add = (id, what) => atTop.set(id.text, { spec, what });
+      if (n.importClause.name) add(n.importClause.name, 'default');
+      const named = n.importClause.namedBindings;
+      if (named && ts.isNamespaceImport(named)) add(named.name, '*');
+      else for (const e of named?.elements ?? []) add(e.name, (e.propertyName ?? e.name).text);
+    } else if ((ts.isClassDeclaration(n) || ts.isEnumDeclaration(n)) && n.name) atTop.set(n.name.text, { node: n });
+  }
+  const origins = new Map();
+  /** What a name from outside a function stands for: an import, or the text that defines it in this file. */
+  const origin = (name, at) => {
+    const d = meant(name, at, 0, Infinity);
+    const known = atTop.get(name);
+    if (!d && !known) return null; // a global
+    const key = d ?? known;
+    if (!origins.has(key)) {
+      let node = d ? d.id.parent : known.node;
+      const element = node && ts.isBindingElement(node) ? node : null;
+      while (node && ts.isBindingElement(node)) node = node.parent.parent;
+      const call = node?.initializer;
+      const required = call && ts.isCallExpression(call) && call.expression.getText(sf) === 'require' && call.arguments[0] && ts.isStringLiteralLike(call.arguments[0]);
+      const value = node && ts.isFunctionLike(node) ? node : node?.initializer && ts.isFunctionLike(node.initializer) ? node.initializer : null;
+      if (known && !d && known.spec !== undefined) origins.set(key, known);
+      else if (required) origins.set(key, { spec: call.arguments[0].text, what: element ? (element.propertyName ?? element.name).getText(sf) : '*' });
+      else if (value?.body) origins.set(key, { text: shapeOf(value, false).shape });
+      else {
+        // Its value, not how it is declared: `export const A: T = 1` is `const A = 1`.
+        const what = node.initializer ?? node;
+        origins.set(key, { text: between(what).map((t) => `${t.text}${t.name ?? ''}`).filter((t) => t !== 'export').join(' ') });
+      }
+    }
+    return origins.get(key);
+  };
+  const shapeOf = (f, deep = true) => {
     const [start, end] = [f.getStart(sf), f.getEnd()];
     const self = ts.isFunctionDeclaration(f) ? f.name?.text : ts.isVariableDeclaration(f.parent) ? f.parent.name.text : null; // it may call itself
+    const home = ts.isClassLike(f.parent) ? f.parent.name?.text : null; // its own class is not a helper
     const numbers = new Map();
+    const outside = {};
     const write = (list) =>
       list
         .filter((t, i) => !(t.text === ',' && /^[)\]}]$/.test(list[i + 1]?.text ?? ')')))
         .map(({ at, text, name }) => {
           if (name === null) return text;
           const d = meant(name, at, start, end);
-          if (!d && name !== self) return `${text}${name}`;
+          if (!d && name !== self) {
+            const o = deep && name !== home ? origin(name, at) : null;
+            if (o) outside[name] = o;
+            return `${text}${name}`;
+          }
           // Two declarations of one variable (`var x` twice, a function and its overloads) are one.
           const key = d ? `${d.from} ${d.to} ${name}` : 'self';
           if (!numbers.has(key)) numbers.set(key, numbers.size);
@@ -1069,8 +1140,9 @@ function shapes(ts, sf) {
     if (ts.isGetAccessor(f) || ts.isSetAccessor(f)) kinds.push(ts.isGetAccessor(f) ? 'get' : 'set');
     // An arrow function takes `this` from where it stands.
     if (ts.isArrowFunction(f) && inside.some((t) => t.text === 'this' || t.name === 'arguments')) kinds.push('arrow');
-    return { size: body.filter((t) => t !== ';').length, shape: [...kinds, ...params, '=>', ...body].join('\n') };
+    return { size: body.filter((t) => t !== ';').length, shape: [...kinds, ...params, '=>', ...body].join('\n'), outside };
   };
+  return shapeOf;
 }
 
 /** The name of a function, as somebody reading the file would give it. */
@@ -1087,8 +1159,30 @@ function functionName(ts, n, sf) {
 /** Is function b inside function a of the same file? */
 const holds = (a, b) => a !== b && a.span[0] <= b.span[0] && a.span[1] >= b.span[1];
 
-/** Functions that are copies of each other, the most repeated code first. */
-function copies(functions) {
+/** file -> its import paths -> the file each leads to */
+const importsOf = (json) => new Map(json.modules.map((m) => [m.source, new Map((m.dependencies ?? []).filter((d) => d.resolved && !d.couldNotResolve).map((d) => [d.module ?? d.resolved, d.resolved]))]));
+
+const countCopies = (groups) => {
+  const own = groups.filter((g) => !g.generated);
+  return { functions: own.reduce((n, g) => n + g.places.length, 0), extraLines: own.reduce((n, g) => n + g.extraLines, 0), generated: groups.length - own.length, groups };
+};
+
+/**
+ * A file some program writes: by its name, or by a note that says so in its first lines. Strict on
+ * purpose, because copies in such a file are not shown.
+ */
+const isGenerated = (file, text) => {
+  if (/\.(?:generated|gen)\.[^/]+$|(?:^|\/)(?:__)?generated(?:__)?\//i.test(file)) return true;
+  const notes = text.split('\n', 6).map((l) => /^\s*(?:\/\/|\/?\*+|#)\s*(.*)/.exec(l)?.[1] ?? '');
+  const says = notes.some((l) => /^@generated\b|^(?:this (?:file|code) (?:is|was) |code )?(?:auto(?:matically)?[- ]?)?generated (?:by|from|file)\b/i.test(l));
+  return says || (notes.some((l) => /generated/i.test(l)) && notes.some((l) => /\bdo not (?:edit|modify|change)(?:\s*[.!*]|\s*$|\s+(?:this file|by hand|manually|directly))/i.test(l)));
+};
+
+/**
+ * Functions that are copies of each other, the longest first. `imports`: file -> what each of its
+ * import paths leads to. `generated`: files written by a program.
+ */
+function copies(functions, imports, generated) {
   const groups = new Map();
   for (const f of functions) {
     if (!f.shape || f.size < SMALL_COPY.size) continue;
@@ -1099,11 +1193,70 @@ function copies(functions) {
   const all = copied.flat();
   // A function inside a copied one is a copy too; the outer one says it.
   const inner = (f) => all.some((g) => g.file === f.file && holds(g, f));
+  const bare = (f) => f.replace(/\.[cm]?[jt]sx?$/, '').replace(/\/index$/, '');
+  const meaning = (f, name, g) => {
+    const o = f.outside?.[name];
+    if (!o) return '';
+    if (o.spec === undefined) return o.text;
+    const to = imports.get(f.file)?.get(o.spec) ?? (o.spec.startsWith('.') ? path.posix.join(path.posix.dirname(f.file), o.spec) : o.spec);
+    const source = g.find((x) => x.file === to && x.file !== f.file); // one file takes it from the other
+    if (source && o.what === name) return meaning(source, name, []);
+    const plain = to.replace(/^node:/, '');
+    return `import ${bare(plain)} ${isBuiltin(plain) && o.what === 'default' ? '*' : o.what}`;
+  };
   return copied
     .filter((g) => !g.every(inner))
-    .map((g) => g.map(({ file, line, name, lines }) => ({ file, line, name, lines })).sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line)))
-    .map((places) => ({ extraLines: places.slice(1).reduce((n, p) => n + p.lines, 0), places }))
-    .sort((a, b) => b.extraLines - a.extraLines || b.places.length - a.places.length || (a.places[0].file < b.places[0].file ? -1 : 1));
+    .map((found) => {
+      // A generated place does not count while two others are left.
+      const byHand = found.filter((f) => !generated.has(f.file));
+      const g = byHand.length > 1 ? byHand : found;
+      g.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line));
+      const names = [...new Set(g.flatMap((f) => Object.keys(f.outside ?? {})))].sort();
+      const differs = names.filter((n) => new Set(g.map((f) => meaning(f, n, g))).size > 1);
+      const places = g.map(({ file, line, name, lines, exported }) => {
+        const others = [...new Set(g.map((o) => o.file))].filter((o) => o !== file && [...(imports.get(file)?.values() ?? [])].includes(o));
+        return { file, line, name, lines, ...(exported === undefined ? {} : { exported }), ...(others.length > 0 ? { imports: others } : {}) };
+      });
+      return {
+        size: g[0].size,
+        lines: g[0].lines,
+        extraLines: places.slice(1).reduce((n, p) => n + p.lines, 0),
+        ...(differs.length > 0 ? { differs } : {}),
+        ...(g.some((f) => generated.has(f.file)) ? { generated: true } : {}),
+        places,
+      };
+    })
+    .sort((a, b) => b.lines - a.lines || b.places.length - a.places.length || (a.places[0].file < b.places[0].file ? -1 : 1));
+}
+
+/** The copies for the report: what the same files share is one line. */
+function copiesText(d) {
+  const groups = d.groups.filter((g) => !g.generated);
+  const shared = new Map();
+  for (const g of groups) {
+    const files = [...new Set(g.places.map((p) => p.file))].join(', ');
+    if (!shared.has(files)) shared.set(files, []);
+    shared.get(files).push(g);
+  }
+  const entries = [...shared].flatMap(([files, list]) => (list.length > 1 && files.includes(', ') ? [{ files, list }] : list.map((g) => ({ list: [g] }))));
+  const size = (e) => e.list.reduce((n, g) => n + g.lines, 0);
+  entries.sort((a, b) => size(b) - size(a));
+  const differs = (list) => {
+    const names = [...new Set(list.flatMap((g) => g.differs ?? []))];
+    return names.length > 0 ? `; not the same in each file: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ', ...' : ''}` : '';
+  };
+  const more = (list, n) => (list.length > n ? ', ...' : '');
+  const lines = entries.slice(0, 5).map(({ files, list }) => {
+    if (files) return `  ${list.length} functions, ${plural(size({ list }), 'line')}, in the same files: ${files} (${list.slice(0, 5).map((g) => g.places[0].name).join(', ')}${more(list, 5)})${differs(list)}`;
+    const { places, lines: long } = list[0];
+    const note = (p) => [p.name === places[0].name ? '' : p.name, p.exported ? 'exported' : ''].filter(Boolean).join(', ');
+    const where = places.slice(0, 4).map((p) => `${p.file}:${p.line}${note(p) ? ` (${note(p)})` : ''}`).join(', ');
+    const near = places.find((p) => p.imports);
+    return `  ${places[0].name}: ${places.length} places, ${plural(long, 'line')}: ${where}${more(places, 4)}${near ? `; ${near.file} already imports ${near.imports[0]}` : ''}${differs(list)}`;
+  });
+  const count = groups.length > 0 ? `, ${d.functions} copies in all, ${plural(d.extraLines, 'line')} more than needed; not all are worth merging: see duplicates.md${entries.length > 5 ? '; the longest (all in --json)' : ''}` : '';
+  const made = d.generated > 0 ? `; ${d.generated} more ${d.generated === 1 ? 'has' : 'have'} a copy in a generated file` : '';
+  return [`same function in more than one place: ${groups.length}${count}${made}`, ...lines];
 }
 
 /**
@@ -1118,6 +1271,7 @@ function measureLimits(json, files, flat, lang, readPython, sizeOf) {
   const ts = lang === JS ? loadTypescript() : null;
   const functions = [];
   const everyFunction = [];
+  const generated = new Set();
   const text = { fetch: [], env: [] };
   for (const file of files) {
     let t;
@@ -1129,6 +1283,7 @@ function measureLimits(json, files, flat, lang, readPython, sizeOf) {
     const read = readPython ? readPython(file) : ts ? readWithTypescript(ts, file, t) : { code: codeLines(t), functions: [] };
     sizes.push({ file, lines: read.lines ?? read.code.size });
     everyFunction.push(...read.functions);
+    if (isGenerated(file, t)) generated.add(file);
     functions.push(...read.functions.filter((f) => f.lines > MAX_FUNCTION_LINES).map(({ file: at, line, name, lines }) => ({ file: at, line, name, lines })));
     if (lang.network.test(t)) text.fetch.push(file);
     if (lang.env.test(t)) text.env.push(file);
@@ -1173,7 +1328,7 @@ function measureLimits(json, files, flat, lang, readPython, sizeOf) {
   };
   const largest = sizes.slice(0, 5).map(withChanges);
   const overLimit = sizes.filter((x) => x.lines > MAX_FILE_LINES).map(withChanges);
-  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, recentCommits: recent?.recentCommits ?? null, shallow: recent?.shallow ?? false, largest, overLimit, functions: (ts || readPython) && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest, copied: (ts || readPython) && sizes.length > 0 ? copies(everyFunction) : null };
+  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, recentCommits: recent?.recentCommits ?? null, shallow: recent?.shallow ?? false, largest, overLimit, functions: (ts || readPython) && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest, copied: (ts || readPython) && sizes.length > 0 ? copies(everyFunction, importsOf(json), generated) : null };
 }
 
 /**
@@ -1395,14 +1550,8 @@ function partText(r, whole) {
   lines.push('upward imports: not measured (they need a layer table; none is invented here)');
   const limits = limitsText(r.limits, python ? PYTHON : JS);
   lines.push(...limits.lines);
-  if (r.duplicates) {
-    const { groups, functions, extraLines } = r.duplicates;
-    lines.push(`same function in more than one place: ${groups.length}${groups.length > 0 ? `, ${functions} copies in all, ${plural(extraLines, 'line')} more than needed; not all are worth merging: see duplicates.md${groups.length > 5 ? '; the largest (all in --json)' : ''}` : ''}`);
-    for (const { places } of groups.slice(0, 5)) {
-      const where = places.slice(0, 4).map((p) => `${p.file}:${p.line}${p.name === places[0].name ? '' : ` (${p.name})`}`).join(', ');
-      lines.push(`  ${places[0].name}: ${places.length} places, ${plural(places[0].lines, 'line')}: ${where}${places.length > 4 ? ', ...' : ''}`);
-    }
-  }
+  if (r.duplicates) lines.push(...copiesText(r.duplicates));
+  else if (r.limits.over !== null) lines.push('same function in more than one place: not checked (see "function sizes" above)');
   const { files: count, lines: size, list, named, searched, notJudged = 0 } = r.onlyTests;
   if (count + named.length + notJudged > 0) {
     const shown = count > 0 ? `, ${plural(size, 'line')} of code: ${list.slice(0, 5).map((f) => f.file).join(', ')}${count > 5 ? ', ... (all in --json)' : ''}; one may still be loaded by its name or path${python ? ', or by users of a library' : ''}${searched === false ? ' (not a git repo, so other uses were not looked for)' : ''}: see tests.md before deleting` : '';
@@ -1435,7 +1584,7 @@ function listFunctions(jsFiles, pythonFiles, folders) {
     ...Object.entries(python).map(([f, x]) => [f, x.functions]),
   ]) {
     const top = functions.filter((f) => f.args && !functions.some((o) => o.args && holds(o, f)));
-    if (top.length > 0) lines.push(`${file}: ${top.map((f) => `${f.line} ${f.name}(${f.args.join(', ')})`).join('; ')}`);
+    for (const f of top) lines.push(`${file}:${f.line} ${f.name}(${f.args.join(', ')})  ${plural(f.lines, 'line')}${f.exported ? ', exported' : ''}`);
   }
   if (lines.length === 0) throw new Fail(`no function found in ${folders.join(', ')}`);
   process.stdout.write(`${lines.join('\n')}\n`);
@@ -1502,6 +1651,9 @@ function main(argv) {
   };
   process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : text(report));
 }
+
+// `| head` closes the pipe early; that is no fault.
+process.stdout.on('error', (e) => process.exit(e.code === 'EPIPE' ? 0 : 2));
 
 try {
   main(process.argv.slice(2));
