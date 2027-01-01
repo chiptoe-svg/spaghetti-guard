@@ -60,8 +60,8 @@ How it behaves:
    - `tests/*` goes to `tests/arch/`.
    - Add the devDependencies: exact-pinned `dependency-cruiser@18.9.1`, `typescript` (5.x; without it dependency-cruiser cruises nothing and the check says "zero modules"), and `vitest` for the bundled tests.
    - Add the script `"lint:deps": "node scripts/arch/check-deps.mjs"`.
-   - Add `scripts/arch/` to the ESLint ignores: it is a copy, not the repo's code, and shared configs such as Next.js's can reject it.
-   - Exclude `tests/arch/fixtures` from the type check, the linter and the test runner (vitest: `--exclude '**/fixtures/**'`, or `test.exclude` in its config). Some fixtures are named `*.test.mts` on purpose and fail as empty suites otherwise.
+   - Add `scripts/arch/` **and `tests/arch/`** to the ESLint ignores: they are copies, not the repo's code, and a repo's own rules can reject them (`no-explicit-any` in the tests, for example). Do not patch the copies, and do not put their errors in a baseline: they change with every release. The tests still run and are still type-checked.
+   - Exclude `tests/arch/fixtures` from the type check and the test runner too (vitest: `--exclude '**/fixtures/**'`, or `test.exclude` in its config). Some fixtures are named `*.test.mts` on purpose and fail as empty suites otherwise.
 4. **Edit the `TABLE` at the top of `layers.cjs`, and nothing else in the scripts:**
    - `roots` (scanned folders or single files, each `self` or `children`);
    - `splits`;

@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.13.1 (2027-01-01)
+
+Docs only; nothing to copy again. `layers.md`: the copied `tests/arch/` belongs in the ESLint ignores too, not only `scripts/arch/` (#28).
+
 ## v1.13 (2027-01-01)
 
 **What got better or worse** (#4, suggestion 7; #15):
