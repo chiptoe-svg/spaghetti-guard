@@ -107,7 +107,7 @@ How it behaves:
    - Remove all of it.
    - Do this again after changing a hook file: the bundled tests check the gate's block, not whether your hook gets to it.
    - A commit touching only docs should not run the check.
-8. **Add a short "Layers" section to the repo's agent instructions** (CLAUDE.md):
+8. **Add a short "Layers" section to the repo's agent instructions** (`AGENTS.md`, `CLAUDE.md` or `GEMINI.md`, whichever the agents in this repo read):
    - the table's location;
    - the rules;
    - "the hook blocks; fix by moving code down or passing the dependency in from above; never add to a baseline";

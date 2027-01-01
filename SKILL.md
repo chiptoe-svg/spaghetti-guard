@@ -25,10 +25,10 @@ The lighter guards (one lint rule, circular imports, import-linter) are in this 
 
 Before installing anything, measure the repo and pick one of the outcomes below. Show the owner the numbers and the pick, with the reason, before you install.
 
-**Measure** with the skill's own script, from the repo root (it needs nothing installed in the repo: it uses a local dependency-cruiser if there is one, otherwise fetches the pinned version through npx. Function sizes and copied functions in TypeScript and JavaScript need the `typescript` package; when the repo has none it can use, the report says so, and `npm ci --ignore-scripts` in this skill's folder is enough):
+**Measure** with the skill's own script, from the repo root. `<skill>` stands for the folder this file is in, such as `~/.claude/skills/spaghetti-guard` or `~/.agents/skills/spaghetti-guard`; put the real path in its place (it needs nothing installed in the repo: it uses a local dependency-cruiser if there is one, otherwise fetches the pinned version through npx. Function sizes and copied functions in TypeScript and JavaScript need the `typescript` package; when the repo has none it can use, the report says so, and `npm ci --ignore-scripts` in this skill's folder is enough):
 
 ```sh
-node ~/.claude/skills/spaghetti-guard/reference/measure.mjs <source folders>        # e.g. src, or app lib components
+node <skill>/reference/measure.mjs <source folders>        # e.g. src, or app lib components
 ```
 
 It reads Python too, with the machine's `python3` (3.8 or later): files are parsed, never run. Give the package's own folder, and the scripts folder if there is one. **Several packages without a workspace** (a main app and two small servers, say): measure each on its own; the report names them. A repo with both languages gets a part for each.
@@ -69,14 +69,14 @@ Before grandfathering anything in **cycles** or **Python**, show the owner the c
 
 **Installing the hook (cycles and Python).** Add the check command to the repo's existing pre-commit hook (husky, lefthook, the `pre-commit` framework, or `.git/hooks`). If there is none, create `.githooks/pre-commit` (`#!/bin/sh` then the command, `chmod +x`) and set `git config core.hooksPath .githooks`; in a Node repo put that in a `prepare` script so every clone gets it, and in a Python repo say in the agent instructions that each clone must run it once.
 
-Say the pick and its reason in the repo's agent instructions, so the next agent does not install the full gate on top.
+Say the pick and its reason in the repo's agent instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, or whatever the agents in this repo read), so the next agent does not install the full gate on top.
 
 ### Again, later
 
 Run this a month on, before a large feature, or after a cleanup. It compares an older commit with the files as they are now:
 
 ```sh
-node ~/.claude/skills/spaghetti-guard/reference/trend.mjs --since "1 month ago" <source folders>   # or a tag, a commit, 2026-12-01
+node <skill>/reference/trend.mjs --since "1 month ago" <source folders>   # or a tag, a commit, 2026-12-01
 ```
 
 It measures both with the same script, so nothing has to be saved from the last run and nothing is added to the repo. It takes the same `--ignore`, `--with-tests` and `--ts-config` as `measure.mjs`, and `--json`. The report: a table of counts, then what got **worse** and what got **better** (long files and functions, import loops, copied functions, files only tests import), then long files that keep changing. It never blocks: it exits 0 whatever it finds, and 2 when it could not compare.

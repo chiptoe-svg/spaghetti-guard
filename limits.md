@@ -8,7 +8,7 @@ For TypeScript, JavaScript and Python. Needs no layer table, works on a flat rep
 
 - **Boundaries:** only the named folders may import a package, use a global such as `fetch`, or read `process.env` (`os.environ` in Python).
 - **Size, off in the sample settings:** files and functions over a limit, and listed ones that keep growing. Blank lines, comments and docstrings do not count, nor, for functions, lines that hold only template text or the inside of a long string.
-- **A "where things go" section** in CLAUDE.md, written from the same settings, so an agent knows the rules before it writes.
+- **A "where things go" section** in `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`, written from the same settings, so an agent knows the rules before it writes.
 
 ESLint's stock rules detect, and Python's own parser for Python files; `limits.mjs` keeps the list of what is there today. The repo's own ESLint config is neither read nor changed.
 
@@ -36,7 +36,7 @@ Boundaries are clear-cut and fired seldom in the trials, so they block. Size is 
 2. **Copy** `reference/limits.mjs` and `reference/measure_python.py` to `scripts/arch/` and `reference/hooks/limits-gate.sh` to the hook folder (`chmod +x`). Add `eslint` (9 or later) and `typescript-eslint` as devDependencies if the repo lacks them; with pnpm, add `typescript-eslint` even when a shared config such as `eslint-config-next` brings it in, because pnpm does not make it reachable. A repo with only Python needs neither: it needs `node` and Python 3.8 or later. The repo's `.venv` or `venv` is tried first, then `python3`; a file one of them cannot read goes to the next. Add `scripts/arch/` to the repo's own ESLint (or Ruff) ignores: it is a copy, not the repo's code.
 3. **Forecast, then choose:** `node scripts/arch/limits.mjs --replay` runs the last 100 changes on the main line through the rules and prints how often each would have fired and what each preset would have refused. It needs only the settings, and takes a minute or so. Show the owner. A rule that fires often should warn. A rule that never fired is harmless to block, but nothing in this repo shows it is needed. With fewer than 50 changes it does not judge.
 4. **Create the list:** `node scripts/arch/limits.mjs --update --init`. If nearly everything is listed, the settings are wrong: change them and run it again (allowed until the list is committed).
-5. **Write the section:** `node scripts/arch/limits.mjs --guide` (or `--guide AGENTS.md`).
+5. **Write the section:** `node scripts/arch/limits.mjs --guide AGENTS.md`, or `CLAUDE.md` (the default) or `GEMINI.md`: the file that the agents in this repo read.
 6. **Call it from the hooks,** right after the `#!` line and before anything that can `exit 0` (a hook that does nothing unless it is on a certain branch, say). If `core.hooksPath` is set already, that folder is the place:
    - `pre-commit` and `pre-merge-commit`: `"$(dirname "$0")/limits-gate.sh" commit || exit 1`
    - `pre-push`, which has to hand git's input on to whatever follows:

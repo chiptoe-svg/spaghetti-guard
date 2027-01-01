@@ -1,8 +1,9 @@
 # spaghetti-guard
 
-A Claude Code skill for codebases that have turned into spaghetti, written with AI agents or not. It does two things. **It checks:** it measures the mess, names the files, loops and copied functions that cost you most, says what got worse since last time, and guides cleaning them up in small safe steps. **And it can guard:** where a rule is worth holding, it installs git hooks or a lint rule that stop new mess at commit. Every repo can use the check; only some need a guard.
+An [agent skill](https://agentskills.io) for codebases that have turned into spaghetti, written with AI agents or not. It does two things. **It checks:** it measures the mess, names the files, loops and copied functions that cost you most, says what got worse since last time, and guides cleaning them up in small safe steps. **And it can guard:** where a rule is worth holding, it installs git hooks or a lint rule that stop new mess at commit. Every repo can use the check; only some need a guard.
 
-- **Start with the check,** before a large feature or once a month: ask Claude to "check this repo with spaghetti-guard".
+- **Start with the check,** before a large feature or once a month: ask your coding agent to "check this repo with spaghetti-guard".
+- **For any coding agent that reads `SKILL.md`,** such as Claude Code, Codex or Cursor. The scripts are plain Node and Python, so you can also run them by hand. So far it has only been tried with Claude Code; reports from other agents are welcome.
 - **It reports and proposes.** Nothing is changed or installed without your yes, and "nothing needed" is a common answer.
 - **Install a guard** when the check points to one and you want to be held to it. In the trials most repos needed none. The one that took the full guard still runs it: with the cleanup guide, its loops between modules went from 178 to 0 and its upward imports from 62 to 1.
 
@@ -42,11 +43,11 @@ Agents add tests with almost every change, and nothing pushes them to remove any
 
 ## The same helper, written again
 
-Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. Running those side by side on awkward input is what found the real bugs in the trials: a settings change that was silently lost, a mail parser that could take a stranger's message for the owner's. Ask Claude to "look for duplicate functions with spaghetti-guard"; plan on about half an hour for one area.
+Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. Running those side by side on awkward input is what found the real bugs in the trials: a settings change that was silently lost, a mail parser that could take a stranger's message for the owner's. Ask your agent to "look for duplicate functions with spaghetti-guard"; plan on about half an hour for one area.
 
 ## Is it getting better or worse?
 
-Ask Claude "what got worse since last month?". The trend report measures an older commit and today's files with the same script, and lists what changed: new long files, new import loops, new copies, and what was cleaned up. Nothing is saved in the repo, and it never blocks. On one repo's last three months it also found a fix that had reached only one of two identical functions.
+Ask your agent "what got worse since last month? Use spaghetti-guard". The trend report measures an older commit and today's files with the same script, and lists what changed: new long files, new import loops, new copies, and what was cleaned up. Nothing is saved in the repo, and it never blocks. On one repo's last three months it also found a fix that had reached only one of two identical functions.
 
 ## What the full guard does (spaghetti between files)
 
@@ -138,16 +139,22 @@ The full guard supports single-package TypeScript or JavaScript repos; in a mono
 
 ## Install
 
-**The skill,** once per machine. Clone it into the skills folder:
+**The skill,** once per machine. Clone it into the folder where your agent looks for skills:
 
 ```sh
+# Claude Code
 git clone https://github.com/chiptoe-svg/spaghetti-guard.git ~/.claude/skills/spaghetti-guard
+
+# Codex, Cursor
+git clone https://github.com/chiptoe-svg/spaghetti-guard.git ~/.agents/skills/spaghetti-guard
 ```
 
-**A guard,** per repo and only if you want one. Ask Claude to "check this repo with spaghetti-guard", look at the pick, and say yes to installing it. The steps it follows are in `SKILL.md` (one rule, circular imports, Python), `limits.md` (the lighter guard) and `layers.md` (the full guard).
+For another agent, look up its skills folder in its own documentation. Name the skill when you ask for it: some agents do not pick one by themselves. It needs `git` and Node, and `python3` (3.8 or later) for Python code.
+
+**A guard,** per repo and only if you want one. Ask your agent to "check this repo with spaghetti-guard", look at the pick, and say yes to installing it. The steps it follows are in `SKILL.md` (one rule, circular imports, Python), `limits.md` (the lighter guard) and `layers.md` (the full guard).
 
 ## Versions
 
-Releases are git tags (`v1.0`, `v1.1`, ...). A repo that adopts the guard should record the version it copied in its agent instructions (for example the "Layers" section of CLAUDE.md), so later fixes can be carried over. See `CHANGELOG.md`.
+Releases are git tags (`v1.0`, `v1.1`, ...). A repo that adopts the guard should record the version it copied in its agent instructions (for example a "Layers" section in `AGENTS.md` or `CLAUDE.md`), so later fixes can be carried over. See `CHANGELOG.md`.
 
 To run the tests from this repo: `npm ci`, then `npm test`. That lays `reference/` out in a temporary folder as a repo that has adopted the guard has it, and runs the tests there. In an adopting repo they run in place, as a `test:gate` script of their own (`layers.md`, Setup step 4 has the config).

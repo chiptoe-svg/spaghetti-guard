@@ -1,6 +1,6 @@
-# spaghetti-guard — working rules for Claude Code sessions
+# spaghetti-guard — working rules for coding agents
 
-This repo is a Claude Code skill: `SKILL.md`, `splitting.md`, `tests.md`, `duplicates.md`, `cleanup.md`, `layers.md`, `limits.md`, `README.md`, `CHANGELOG.md`, and the working implementation in `reference/` (dependency-cruiser checker, git hooks, measure script, tests). Read `docs/MAINTAINING.md` first: history, decisions already made, known limits and the backlog. A local-only `HANDOFF.md` may also exist on the owner's machine with private details.
+This repo is an agent skill: `SKILL.md`, `splitting.md`, `tests.md`, `duplicates.md`, `cleanup.md`, `layers.md`, `limits.md`, `README.md`, `CHANGELOG.md`, and the working implementation in `reference/` (dependency-cruiser checker, git hooks, measure script, tests). Read `docs/MAINTAINING.md` first: history, decisions already made, known limits and the backlog. A local-only `HANDOFF.md` may also exist on the owner's machine with private details.
 
 ## Two copies, one rule
 
@@ -19,6 +19,7 @@ This repo is a Claude Code skill: `SKILL.md`, `splitting.md`, `tests.md`, `dupli
 ## Standing rules
 
 - Commits use the GitHub no-reply address (`git config user.email` is set to it in this clone). Never commit a personal email, a local path, a key or a person's name; the repo is public.
+- Write the guides for any coding agent: no tool names, no folder or file that only one agent uses without naming the others.
 - Keep layers.md honest about what the gate does not stop. "Measure, then pick" comes first: the check is for every repo, the guards are optional, and the full gate is overhead in most repos.
 - Thresholds and claims in the docs must come from something that was run, not from memory; say when something is unverified.
 - Use the stock tools (dependency-cruiser, import-linter, ESLint) as they are; build only the protection around them that they lack.

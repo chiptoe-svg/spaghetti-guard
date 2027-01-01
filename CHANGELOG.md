@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.13.2 (2027-01-01)
+
+**For any coding agent, not only Claude Code.** Docs only; nothing to copy again. The commands in `SKILL.md` no longer name Claude's folder, the README says how to install for Codex and Cursor, and the guides name `AGENTS.md` and `GEMINI.md` next to `CLAUDE.md`. The scripts never depended on Claude. So far the skill has only been tried with Claude; reports from other agents are welcome.
+
 ## v1.13.1 (2027-01-01)
 
 Docs only; nothing to copy again. `layers.md`: the copied `tests/arch/` belongs in the ESLint ignores too, not only `scripts/arch/` (#28).
