@@ -4,8 +4,9 @@ An [agent skill](https://agentskills.io) for codebases that are turning into spa
 
 - **Start with the check,** before a large feature or once a month: ask your coding agent to "check this repo with spaghetti-guard".
 - **For any coding agent that reads `SKILL.md`,** such as Claude Code, Codex or Cursor. The scripts are plain Node and Python, so you can also run them by hand. So far it has only been tried with Claude Code; reports from other agents are welcome.
-- **It reports and proposes.** Nothing is changed or installed without your yes, and "nothing needed" is a common answer.
-- **Install a guard** when the check points to one and you want to be held to it. In the trials most repos needed none; the one that installed it still runs it.
+- **It reports and proposes.** Nothing is changed or installed without your yes, and "nothing needed" is an answer it can give.
+- **Install a guard** when the check points to one and you want to be held to it.
+- **How it was tested:** the reports from trying it on real repos are public issues, with their problems as well as their finds: [trial reports](https://github.com/chiptoe-svg/spaghetti-guard/issues?q=label%3A%22trial+report%22).
 
 ## Two kinds of spaghetti
 
@@ -35,19 +36,19 @@ The skill measures the repo first, then offers the lightest guard that catches t
 
 In many AI-written apps the mess is not the imports. It is a few files that only ever get longer. The measuring step (TypeScript, JavaScript and Python) lists the longest files and functions and how often each changes, so you know which one is worth splitting: the long file that changes all the time, not the long file nobody touches.
 
-`splitting.md` is the step-by-step guide: map the file, find the groups that belong together, move them out one at a time without changing what the program does, and know when to stop. It was tried on one real 1,724-line file: seven small steps, no test edited, and it went from 1,141 to 764 lines of code.
+`splitting.md` is the step-by-step guide: map the file, find the groups that belong together, move them out one at a time without changing what the program does, and know when to stop.
 
 ## Tests that only pile up
 
-Agents add tests with almost every change, and nothing pushes them to remove any. `tests.md` is a guide for an audit: where the time goes, code that only its own tests keep alive, tests that cannot fail, and, by breaking the code on purpose, faults that no test notices. In the first two audits few tests were useless; the bigger finds were slow setup, dead code and missing tests.
+Agents add tests with almost every change, and nothing pushes them to remove any. `tests.md` is a guide for an audit: where the time goes, code that only its own tests keep alive, tests that cannot fail, and, by breaking the code on purpose, faults that no test notices.
 
 ## The same helper, written again
 
-Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. Running those side by side on awkward input is what found the real bugs in the trials: a settings change that was silently lost, a mail parser that could take a stranger's message for the owner's. Ask your agent to "look for duplicate functions with spaghetti-guard"; plan on about half an hour for one area.
+Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. It has you run them side by side on awkward input and look at where they disagree. Ask your agent to "look for duplicate functions with spaghetti-guard"; plan on about half an hour for one area.
 
 ## Is it getting better or worse?
 
-Ask your agent "what got worse since last month? Use spaghetti-guard". The trend report measures an older commit and today's files with the same script, and lists what changed: new long files, new import loops, new copies, and what was cleaned up. Nothing is saved in the repo, and it never blocks. On one repo's last three months it also found a fix that had reached only one of two identical functions.
+Ask your agent "what got worse since last month? Use spaghetti-guard". The trend report measures an older commit and today's files with the same script, and lists what changed: new long files, new import loops, new copies, and what was cleaned up. Nothing is saved in the repo, and it never blocks.
 
 ## What the full guard does (spaghetti between files)
 
