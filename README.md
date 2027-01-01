@@ -5,7 +5,7 @@ An [agent skill](https://agentskills.io) for codebases that are turning into spa
 - **Start with the check,** before a large feature or once a month: ask your coding agent to "check this repo with spaghetti-guard".
 - **For any coding agent that reads `SKILL.md`,** such as Claude Code, Codex or Cursor. The scripts are plain Node and Python, so you can also run them by hand. So far it has only been tried with Claude Code; reports from other agents are welcome.
 - **It reports and proposes.** Nothing is changed or installed without your yes, and "nothing needed" is a common answer.
-- **Install a guard** when the check points to one and you want to be held to it. In the trials most repos needed none. The one that took the full guard still runs it: with the cleanup guide, its loops between modules went from 178 to 0 and its upward imports from 62 to 1.
+- **Install a guard** when the check points to one and you want to be held to it. In the trials most repos needed none; the one that installed it still runs it.
 
 ## Two kinds of spaghetti
 
