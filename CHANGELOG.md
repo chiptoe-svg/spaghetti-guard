@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.12 (2027-01-01)
+
+**Finding the same function written more than once** (#4, suggestion 3):
+- **`measure.mjs` lists copied functions,** in TypeScript, JavaScript and Python, whatever their formatting, comments, types and own variable names. In `--json`: `duplicates`. It changes neither the pick nor the `also:` line.
+- **New: `duplicates.md`,** for the ones written differently, and for when a copy should stay a copy.
+- **New option: `--functions`** lists every named function with its arguments.
+
+Nothing to copy again unless you run the bundled tests (`measure.mjs`, `measure_python.py` and `tests/measure.test.ts` belong together). The guards did not change.
+
 ## v1.11.2 (2027-01-01)
 
 Docs only; nothing to copy again. The README and `SKILL.md` said this is "a check, not a gate you install". That was wrong: there are guards to install, and they now say which, for what repo, and how. The advice has not changed: check first, and install a guard only where the check points to one. Also brought up to date: the list of what is in the box, the history in `docs/MAINTAINING.md`, and the roadmap.

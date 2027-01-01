@@ -40,6 +40,10 @@ In many AI-written apps the mess is not the imports. It is a few files that only
 
 Agents add tests with almost every change, and nothing pushes them to remove any. `tests.md` is a guide for an audit: where the time goes, code that only its own tests keep alive, tests that cannot fail, and, by breaking the code on purpose, faults that no test notices. In the first two audits few tests were useless; the bigger finds were slow setup, dead code and missing tests.
 
+## The same helper, written again
+
+Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. In the trial repo that turned up several readers of the same settings file that disagreed about what it says.
+
 ## What the full guard does (spaghetti between files)
 
 1. **Puts the code in floors, like a building.** For example: 0 basic types and rules, 1 database, 2 outside services, 3 features, 4 screens. Code may use its own floor or the floors below, never a floor above. Separate areas also may not depend on each other in a circle, where A needs B and B needs A. You decide the floors once, in one table.
@@ -109,7 +113,7 @@ What this skill adds is the protection around the list of exceptions: it is chec
 
 The core idea, a package graph in strict layers that never invert, generated from the real code and used to block violations, comes from [a post](https://x.com/tantaman/status/2135392044642365885) by Matt ([@tantaman](https://x.com/tantaman)) and his [sqlite-mvcc](https://github.com/tantaman/sqlite-mvcc) project, where the compiler itself rejects undeclared or forbidden package dependencies and prints the shortest chain that causes them. The shortest-chain message in this skill's loop check is borrowed from there.
 
-Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) (the import analysis underneath), ArchUnit's `FreezingArchRule`, and the ratchet approach behind ESLint bulk suppressions and [eslint-seatbelt](https://github.com/justjake/eslint-seatbelt).
+Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) (the import analysis underneath), ArchUnit's `FreezingArchRule`, the idea of looking for copied functions ([another post](https://x.com/tantaman/status/2135425710621917184) by Matt), and the ratchet approach behind ESLint bulk suppressions and [eslint-seatbelt](https://github.com/justjake/eslint-seatbelt).
 
 ## What's in the box
 
@@ -117,6 +121,7 @@ Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruis
 - `splitting.md`: how to break up a file that has grown too long.
 - `layers.md`: the full guard: what it stops and doesn't, and how to set it up.
 - `tests.md`: how to audit a test suite: slow, useless and missing tests.
+- `duplicates.md`: how to find the same function written more than once, and when to merge.
 - `limits.md`: an optional, lighter guard: packages that only one folder may import, for TypeScript, JavaScript and Python. Size limits can be added. Each rule blocks or only warns, as you choose.
 - `cleanup.md`: how to remove the existing exceptions safely, cheapest first.
 - `reference/`: the working implementation to copy into a repo. It includes:

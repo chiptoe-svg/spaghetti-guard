@@ -75,7 +75,7 @@ def code_lines(text, tree):
     return code, inside
 
 
-def functions(tree, code, inside):
+def functions(tree, code, inside, shapes=False):
     out = []
     todo = [(tree, "")]  # a list, not recursion: generated code can be nested very deep
     while todo:
@@ -84,9 +84,85 @@ def functions(tree, code, inside):
             if isinstance(child, DEF):
                 span = range(child.lineno, child.end_lineno + 1)
                 out.append({"name": prefix + child.name, "line": child.lineno, "lines": sum(1 for n in span if n in code and n not in inside)})
+                if shapes:
+                    a = child.args
+                    star = ["*" + a.vararg.arg] if a.vararg else []
+                    args = [x.arg for x in getattr(a, "posonlyargs", []) + a.args] + star + [x.arg for x in a.kwonlyargs] + (["**" + a.kwarg.arg] if a.kwarg else [])
+                    out[-1].update(end=child.end_lineno, args=args)
+                found = shape(child, isinstance(node, ast.ClassDef)) if shapes else None
+                if found:
+                    out[-1].update(shape=found[0], size=found[1])
             named = isinstance(child, DEF + (ast.ClassDef,))
             todo.append((child, prefix + child.name + "." if named else prefix))
     return sorted(out, key=lambda f: f["line"])
+
+
+SILENT = {"ctx", "type_comment", "annotation", "returns", "type_params", "kind"}
+
+
+def is_stub(node):
+    """pass, ..., or raise NotImplementedError."""
+    if isinstance(node, ast.Raise):
+        e = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+        return getattr(e, "id", None) == "NotImplementedError"
+    return isinstance(node, ast.Pass) or isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and node.value.value is Ellipsis
+
+
+def shape(func, method):
+    """(what a function does, as text that is the same for a copy of it; its size in syntax nodes).
+
+    Leaves out the docstring and annotations, and numbers the function's own variables. Names from
+    outside stay. None for a stub, and for a function that holds a class, whose names are not variables.
+    """
+    body = func.body[1:] if ast.get_docstring(func, clean=False) is not None else func.body
+    if all(is_stub(n) for n in body):
+        return None
+    own, outside = set() if method else {func.name}, set()
+    for node in ast.walk(func):
+        if isinstance(node, ast.ClassDef):
+            return None
+        if isinstance(node, ast.arg):
+            own.add(node.arg)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            own.add(node.id)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            own.add(node.name)
+        elif isinstance(node, DEF) and node is not func:
+            own.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            outside.update(node.names)
+    own -= outside
+    numbers, out, size = {}, [], 0
+
+    def name(text):
+        return "#%d" % numbers.setdefault(text, len(numbers)) if text in own else str(text)
+
+    def write(node):
+        nonlocal size
+        size += 1
+        out.append(type(node).__name__)
+        for field, value in ast.iter_fields(node):
+            if field in SILENT or node is func and field == "name":
+                continue
+            if isinstance(node, DEF) and field == "body" and ast.get_docstring(node, clean=False) is not None:
+                value = value[1:]
+            if field == "name" and isinstance(node, DEF + (ast.ExceptHandler,)) or field == "id" or field == "arg" and isinstance(node, ast.arg):
+                out.append(name(value))
+            elif isinstance(value, ast.AST):
+                write(value)
+            elif isinstance(value, list):
+                out.append("[")
+                for v in value:
+                    if isinstance(v, ast.AST):
+                        write(v)
+                    else:
+                        out.append(repr(v))
+                out.append("]")
+            else:
+                out.append(repr(value))
+
+    write(func)
+    return "\n".join(out), size
 
 
 class Modules:
@@ -340,7 +416,7 @@ def main():
                 text = f.read()
             tree = ast.parse(text)
             code, inside = code_lines(text, tree)
-            sizes[file] = {"lines": len(code), "functions": functions(tree, code, inside)}
+            sizes[file] = {"lines": len(code), "functions": functions(tree, code, inside, shapes=True)}
             deps = dependencies(file, tree, modules)
         except (SyntaxError, ValueError, LookupError, RecursionError, MemoryError, OSError, tokenize.TokenError) as e:
             if text is None:

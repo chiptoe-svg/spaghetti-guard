@@ -58,6 +58,10 @@ const PYTHON = {
   envName: 'os.environ or os.getenv',
 };
 const MAX_FUNCTION_LINES = 100; // likewise
+// From what size a copied function counts, in tokens (JS/TS) or syntax nodes (Python); a smaller one
+// only when there are many of it. Set by reading the results on four repos.
+const COPY_SIZE = 18;
+const SMALL_COPY = { size: 12, places: 4 };
 const RECENT_COMMITS = 100; // what is being worked on now: the first number
 const MORE_COMMITS = 500; // the longer view behind it
 const SPREAD_FILES = 3; // on a flat repo: a database package in this many files is spread (judgment)
@@ -79,11 +83,12 @@ const SKIP_DIRS = new Set(['node_modules', 'site-packages', 'venv', '__pycache__
 const NPM_NAME = /^(?:@[a-z0-9-*~][a-z0-9-*._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
 
 const USAGE =
-  'Usage: node measure.mjs [--json] [--with-tests] [--ignore <path>]... [--ts-config <file>] [--from graph.json] <source folders...>\n' +
+  'Usage: node measure.mjs [--json] [--with-tests] [--ignore <path>]... [--ts-config <file>] [--functions] [--from graph.json] <source folders...>\n' +
   '  Run from the repo root; source folders are relative to it (e.g. src, or app lib components).\n' +
   '  --ts-config <file>  the tsconfig that holds the path aliases (default: tsconfig.json when present)\n' +
   '  --with-tests        count test files too (left out by default, like the gate)\n' +
   '  --ignore <path>     leave a folder or file out (fixtures, generated or vendored code); repeatable\n' +
+  '  --functions         only list every named function with its arguments (duplicates.md, section 2)\n' +
   '  --from <file>       read a saved `depcruise --output-type json` result instead of cruising';
 
 class Fail extends Error {}
@@ -91,12 +96,13 @@ class Fail extends Error {}
 // ---- input ----
 
 function parseArgs(argv) {
-  const out = { json: false, from: null, tsConfig: null, withTests: false, help: false, ignore: [], folders: [] };
+  const out = { json: false, from: null, tsConfig: null, withTests: false, functions: false, help: false, ignore: [], folders: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') out.help = true;
     else if (a === '--json') out.json = true;
     else if (a === '--with-tests') out.withTests = true;
+    else if (a === '--functions') out.functions = true;
     else if (a === '--from' || a === '--ts-config' || a === '--ignore') {
       const v = argv[++i];
       if (!v || v.startsWith('-')) throw new Fail(`${a} needs a ${a === '--ignore' ? 'path' : 'file'}`);
@@ -574,13 +580,14 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
   });
 
   const sizes = new Map();
-  const limits = measureLimits(json, files, flattest.share > 0.5, lang, read, sizes);
+  const { copied, ...limits } = measureLimits(json, files, flattest.share > 0.5, lang, read, sizes);
   const alone = onlyTests(json, files, lang, (f) => ignored(f) || gitIgnored(f));
   const found = alone.files.map((x) => ({ file: x.file, lines: sizes.get(x.file) ?? 0, namedIn: x.namedIn }));
   const unused = found.filter((x) => !x.namedIn).map(({ file, lines }) => ({ file, lines }));
   return {
     files: files.length,
     limits,
+    duplicates: copied && { functions: copied.reduce((n, g) => n + g.places.length, 0), extraLines: copied.reduce((n, g) => n + g.extraLines, 0), groups: copied },
     onlyTests: { files: unused.length, lines: unused.reduce((n, f) => n + f.lines, 0), list: unused, named: found.filter((x) => x.namedIn), ...(alone.skipped > 0 ? { notJudged: alone.skipped } : {}), ...(alone.searched ? {} : { searched: false }) },
     gitIgnoredLeftOut,
     testFilesLeftOut,
@@ -916,18 +923,108 @@ function readWithTypescript(ts, file, text) {
     else if (template || n.kind === K.StringLiteral || n.kind === K.RegularExpressionLiteral) literals.push([n.getStart(sf), n.getEnd()]);
     if (ts.isFunctionLike(n) && n.body) {
       const name = n.name?.getText(sf) ?? (n.parent && n.parent.name && n.parent.initializer === n ? n.parent.name.getText(sf) : 'unnamed');
-      found.push({ name, from: lineOf(n.getStart(sf)), to: lineOf(n.getEnd()) });
+      found.push({ name, node: n, from: lineOf(n.getStart(sf)), to: lineOf(n.getEnd()) });
     }
     ts.forEachChild(n, visit);
   };
   visit(sf);
   const code = codeLines(text, literals.sort((a, b) => a[0] - b[0]));
-  const functions = found.map(({ name, from, to }) => {
+  const shape = shapes(ts, sf);
+  const functions = found.map(({ name, node, from, to }) => {
     let lines = 0;
     for (let l = from; l <= to; l++) if (code.has(l) && !inText.has(l)) lines++;
-    return { file, line: from + 1, name, lines };
+    const args = name === 'unnamed' ? null : node.parameters.map((p) => `${p.dotDotDotToken ? '...' : ''}${p.name.getText(sf).replace(/\s+/g, ' ')}`);
+    return { file, line: from + 1, name, lines, end: to + 1, args, ...(args ? shape(node) : {}) };
   });
   return { code, functions };
+}
+
+/**
+ * What a function does, as text that is the same for a copy of it: no comments, formatting or type
+ * annotations, and its own variables numbered instead of named. A name from outside stays, so two
+ * functions that call different helpers, or read different tables, are not copies.
+ */
+function shapes(ts, sf) {
+  const K = ts.SyntaxKind;
+  const tokens = []; // the whole file once; each function takes its stretch
+  const declared = [];
+  const visit = (n, parent) => {
+    if (n.kind >= K.FirstJSDocNode && n.kind <= K.LastJSDocNode) return;
+    if (ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isSatisfiesExpression?.(n)) return visit(n.expression, n);
+    if (ts.isIdentifier(n)) {
+      const own = (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent) || ts.isFunctionDeclaration(parent) || ts.isFunctionExpression(parent)) && parent.name === n;
+      if (own) declared.push({ at: n.getStart(sf), name: n.text });
+      const key = ts.isShorthandPropertyAssignment(parent) || (ts.isBindingElement(parent) && parent.name === n && !parent.propertyName && !parent.dotDotDotToken && ts.isObjectBindingPattern(parent.parent));
+      const fixed = (parent.name === n && !own && !key) || parent.propertyName === n || ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent);
+      tokens.push({ at: n.getStart(sf), text: key ? `${n.text}:` : fixed ? n.text : '', ref: fixed ? null : n.text });
+      return undefined;
+    }
+    const children = n.getChildren(sf);
+    if (children.length === 0) {
+      if (n.kind === K.SyntaxList || n.kind === K.SemicolonToken) return undefined;
+      const text = n.kind === K.StringLiteral ? JSON.stringify(n.text) : n.kind === K.JsxText ? n.text.replace(/\s+/g, ' ') : n.getText(sf);
+      if (text.trim() !== '') tokens.push({ at: n.getStart(sf), text, ref: null });
+      return undefined;
+    }
+    const typed = ts.isFunctionLike(n) || ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isPropertyDeclaration(n);
+    children.forEach((c, i) => {
+      if (typed && n.type && (c === n.type || (c.kind === K.ColonToken && children[i + 1] === n.type))) return;
+      if (ts.isParameter(n) && c === n.questionToken) return;
+      if (ts.isFunctionLike(n) && n.typeParameters && c.pos < n.typeParameters.end + 1 && (c.kind === K.LessThanToken || c.kind === K.GreaterThanToken || c.pos === n.typeParameters.pos)) return;
+      visit(c, c.kind === K.SyntaxList ? n : n.kind === K.SyntaxList ? parent : n);
+    });
+    return undefined;
+  };
+  // A list's children have the list's owner as their parent.
+  const walk = (n) => visit(n, n.parent ?? n);
+  walk(sf);
+  const from = (list, pos) => {
+    let [low, high] = [0, list.length];
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (list[mid].at < pos) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  };
+  const between = (list, a, b) => list.slice(from(list, a), from(list, b));
+  return (f) => {
+    const own = new Set(between(declared, f.getStart(sf), f.getEnd()).map((d) => d.name));
+    // A function may call itself by its own name; a method or a property cannot.
+    if (ts.isVariableDeclaration(f.parent)) own.add(f.parent.name.getText(sf));
+    const numbers = new Map();
+    const write = (list) =>
+      list
+        .filter((t, i) => !(t.text === ',' && /^[)\]}]$/.test(list[i + 1]?.text ?? ')')))
+        .map(({ text, ref }) => {
+          if (ref === null || !own.has(ref)) return ref === null ? text : `${text}${ref}`;
+          if (!numbers.has(ref)) numbers.set(ref, numbers.size);
+          return `${text}#${numbers.get(ref)}`;
+        });
+    const params = f.parameters.map((p) => write(between(tokens, p.getStart(sf), p.getEnd())).join(' '));
+    const body = write(between(tokens, f.body.getStart(sf), f.body.getEnd()));
+    const kind = `${f.modifiers?.some((m) => m.kind === K.AsyncKeyword) ? 'async' : ''}${f.asteriskToken ? '*' : ''}`;
+    return { size: body.length, shape: [kind, ...params, '=>', ...body].join('\n') };
+  };
+}
+
+/** Functions that are copies of each other, the most repeated code first. */
+function copies(functions) {
+  const groups = new Map();
+  for (const f of functions) {
+    if (!f.shape || f.size < SMALL_COPY.size) continue;
+    if (!groups.has(f.shape)) groups.set(f.shape, []);
+    groups.get(f.shape).push(f);
+  }
+  const copied = [...groups.values()].filter((g) => g.length > 1 && (g[0].size >= COPY_SIZE || g.length >= SMALL_COPY.places));
+  const all = copied.flat();
+  // A function inside a copied one is a copy too; the outer one says it.
+  const inner = (f) => all.some((g) => g !== f && g.file === f.file && g.size > f.size && g.line <= f.line && g.end >= f.end);
+  return copied
+    .filter((g) => !g.every(inner))
+    .map((g) => g.map(({ file, line, name, lines }) => ({ file, line, name, lines })).sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line)))
+    .map((places) => ({ extraLines: places.slice(1).reduce((n, p) => n + p.lines, 0), places }))
+    .sort((a, b) => b.extraLines - a.extraLines || b.places.length - a.places.length || (a.places[0].file < b.places[0].file ? -1 : 1));
 }
 
 /**
@@ -941,6 +1038,7 @@ function measureLimits(json, files, flat, lang, readPython, sizeOf) {
   const sizes = [];
   const ts = lang === JS ? loadTypescript() : null;
   const functions = [];
+  const everyFunction = [];
   const text = { fetch: [], env: [] };
   for (const file of files) {
     let t;
@@ -951,7 +1049,8 @@ function measureLimits(json, files, flat, lang, readPython, sizeOf) {
     }
     const read = readPython ? readPython(file) : ts ? readWithTypescript(ts, file, t) : { code: codeLines(t), functions: [] };
     sizes.push({ file, lines: read.lines ?? read.code.size });
-    functions.push(...read.functions.filter((f) => f.lines > MAX_FUNCTION_LINES));
+    everyFunction.push(...read.functions);
+    functions.push(...read.functions.filter((f) => f.lines > MAX_FUNCTION_LINES).map(({ file: at, line, name, lines }) => ({ file: at, line, name, lines })));
     if (lang.network.test(t)) text.fetch.push(file);
     if (lang.env.test(t)) text.env.push(file);
   }
@@ -995,7 +1094,7 @@ function measureLimits(json, files, flat, lang, readPython, sizeOf) {
   };
   const largest = sizes.slice(0, 5).map(withChanges);
   const overLimit = sizes.filter((x) => x.lines > MAX_FILE_LINES).map(withChanges);
-  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, recentCommits: recent?.recentCommits ?? null, shallow: recent?.shallow ?? false, largest, overLimit, functions: (ts || readPython) && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest };
+  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, recentCommits: recent?.recentCommits ?? null, shallow: recent?.shallow ?? false, largest, overLimit, functions: (ts || readPython) && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest, copied: (ts || readPython) && sizes.length > 0 ? copies(everyFunction) : null };
 }
 
 /**
@@ -1217,6 +1316,14 @@ function partText(r, whole) {
   lines.push('upward imports: not measured (they need a layer table; none is invented here)');
   const limits = limitsText(r.limits, python ? PYTHON : JS);
   lines.push(...limits.lines);
+  if (r.duplicates) {
+    const { groups, functions, extraLines } = r.duplicates;
+    lines.push(`same function in more than one place: ${groups.length}${groups.length > 0 ? `, ${functions} copies in all, ${plural(extraLines, 'line')} more than needed; not all are worth merging: see duplicates.md${groups.length > 5 ? '; the largest (all in --json)' : ''}` : ''}`);
+    for (const { places } of groups.slice(0, 5)) {
+      const where = places.slice(0, 4).map((p) => `${p.file}:${p.line}${p.name === places[0].name ? '' : ` (${p.name})`}`).join(', ');
+      lines.push(`  ${places[0].name}: ${places.length} places, ${plural(places[0].lines, 'line')}: ${where}${places.length > 4 ? ', ...' : ''}`);
+    }
+  }
   const { files: count, lines: size, list, named, searched, notJudged = 0 } = r.onlyTests;
   if (count + named.length + notJudged > 0) {
     const shown = count > 0 ? `, ${plural(size, 'line')} of code: ${list.slice(0, 5).map((f) => f.file).join(', ')}${count > 5 ? ', ... (all in --json)' : ''}; one may still be loaded by its name or path${python ? ', or by users of a library' : ''}${searched === false ? ' (not a git repo, so other uses were not looked for)' : ''}: see tests.md before deleting` : '';
@@ -1228,6 +1335,30 @@ function partText(r, whole) {
   lines.push(`pick: ${r.pick.pick} — ${r.pick.reason}`);
   lines.push(limits.also);
   return lines;
+}
+
+/**
+ * --functions: what there is, in little room, for grouping by what functions do. Functions inside
+ * others are left out: they are part of how the outer one works.
+ */
+function listFunctions(jsFiles, pythonFiles, folders) {
+  const ts = jsFiles.length > 0 ? loadTypescript() : null;
+  if (jsFiles.length > 0 && !ts) {
+    const why = 'typescript is not installed here, so TS/JS functions cannot be listed';
+    if (pythonFiles.length === 0) throw new Fail(why);
+    console.error(`measure: ${why}`);
+  }
+  const python = pythonFiles.length > 0 ? readPythonFiles(pythonFiles, folders).files : {};
+  const lines = [];
+  for (const [file, functions] of [
+    ...(ts ? jsFiles.map((f) => [f, readWithTypescript(ts, f, readFileSync(f, 'utf8')).functions]) : []),
+    ...Object.entries(python).map(([f, x]) => [f, x.functions]),
+  ]) {
+    const top = functions.filter((f) => f.args && !functions.some((o) => o !== f && o.line <= f.line && o.end >= f.end && o.end - o.line > f.end - f.line));
+    if (top.length > 0) lines.push(`${file}: ${top.map((f) => `${f.line} ${f.name}(${f.args.join(', ')})`).join('; ')}`);
+  }
+  if (lines.length === 0) throw new Fail(`no function found in ${folders.join(', ')}`);
+  process.stdout.write(`${lines.join('\n')}\n`);
 }
 
 function main(argv) {
@@ -1244,11 +1375,15 @@ function main(argv) {
     return p !== undefined || (!wantFixtures && GATE_FIXTURES.test(f));
   };
   const seenPython = filesUnder('.', PYTHON.code, ignored);
-  const jsFiles = opts.from !== null ? [] : opts.folders.flatMap((f) => filesUnder(f, CODE, ignored)).filter((f) => !JS.leaveOut.test(f));
+  const jsFiles = opts.from !== null && !opts.functions ? [] : opts.folders.flatMap((f) => filesUnder(f, CODE, ignored)).filter((f) => !JS.leaveOut.test(f));
   const manifests = filesUnder('.', /^(?:package\.json|pyproject\.toml)$/, ignored);
   const notInGit = gitIgnore();
   const allPython = seenPython.filter((f) => !notInGit(f));
   const inside = allPython.filter((f) => rootOf(f, opts.folders) !== null);
+  if (opts.functions) {
+    const wanted = (list, test) => [...new Set(list)].filter((f) => !notInGit(f) && (opts.withTests || !test.test(f))).sort();
+    return listFunctions(wanted(jsFiles, TEST), wanted(inside, PY_TEST).filter((f) => !PY_GENERATED.test(f)), opts.folders);
+  }
   const hasJs = opts.from !== null || jsFiles.some((f) => !notInGit(f));
   const how = { withTests: opts.withTests, ignored };
   if (opts.tsConfig && !existsSync(opts.tsConfig)) throw new Fail(`--ts-config ${opts.tsConfig}: no such file`);

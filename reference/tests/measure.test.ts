@@ -1064,3 +1064,84 @@ describe('measure.mjs gives advice that fits (v1.11, issues #13, #14 and #17)', 
     expect(measure(g, ['--json', 'tests/arch/fixtures/repo']).json().files).toBe(2);
   });
 });
+
+describe('measure.mjs finds the same function in more than one place (v1.12)', () => {
+  const write = (list: Record<string, string>) => (d: string) => {
+    for (const [f, c] of Object.entries(list)) {
+      mkdirSync(path.dirname(path.join(d, f)), { recursive: true });
+      writeFileSync(path.join(d, f), c);
+    }
+    symlinkSync(path.join(__dirname, '../../node_modules'), path.join(d, 'node_modules'));
+  };
+  const js = (list: Record<string, string>, ...args: string[]) => measure(cruise(Object.fromEntries(Object.keys(list).filter((f) => /\.[jt]sx?$/.test(f)).map((f) => [f, []]))), [...args, 'src'], write(list));
+  const names = (r: { json: () => any }) => r.json().duplicates.groups.map((g: any) => g.places.map((p: any) => `${p.file}:${p.name}`).sort());
+  const clean = 'export function clean(raw: string): string {\n  const out = raw.trim().toLowerCase();\n  return out.replace(/[^a-z]+/g, "-").slice(0, 40);\n}\n';
+
+  it('whatever the format, comments, types and own names', () => {
+    const list = {
+      'src/a.ts': clean,
+      'src/b.ts': "const slug = (text) => {\n  // tidy\n  const s = text\n    .trim().toLowerCase()\n  return s.replace(/[^a-z]+/g, '-',).slice(0, 40)\n}\n",
+      'src/c.tsx': 'class C {\n  slug(x: string) { const y = x.trim().toLowerCase(); return y.replace(/[^a-z]+/g, "-").slice(0, 40); }\n}\n',
+    };
+    const r = js(list, '--json');
+    expect(names(r)).toEqual([['src/a.ts:clean', 'src/b.ts:slug', 'src/c.tsx:slug']]);
+    expect(r.json().duplicates.groups[0].places[0]).toMatchObject({ file: 'src/a.ts', line: 1, lines: 4 });
+    expect(js(list).out).toMatch(/^same function in more than one place: 1, 3 copies in all.*duplicates\.md.*\n  clean: 3 places, 4 lines: src\/a\.ts:1, src\/b\.ts:1 \(slug\), src\/c\.tsx:2 \(slug\)$/m);
+  });
+  it.each([
+    ['another value', clean.replace('40', '50')],
+    ['another function called', clean.replace('.trim()', '.trimEnd()')],
+    ['another name from outside', clean.replace('raw.trim()', 'tidy(raw)')],
+    ['the variables in another order', clean.replace('raw: string', 'other: string, raw: string')],
+    ['async', clean.replace('export function', 'export async function')],
+    ['a default value', clean.replace('raw: string', 'raw: string = "x"')],
+  ])('not with %s', (_name, other) => {
+    expect(names(js({ 'src/a.ts': _name === 'another name from outside' ? clean.replace('raw.trim()', 'strip(raw)') : clean, 'src/b.ts': other }, '--json'))).toEqual([]);
+  });
+  it('a property keeps its name, also when a variable is written as one', () => {
+    const f = (v: string) => `export function f(a: any) {\n  const ${v} = a.load(1, 2, 3).first;\n  return { ${v}, more: a.more, last: a.last, all: [1, 2, 3, 4, 5] };\n}\n`;
+    expect(names(js({ 'src/a.ts': f('id'), 'src/b.ts': f('key') }, '--json'))).toEqual([]);
+    expect(names(js({ 'src/a.ts': f('id'), 'src/b.ts': f('id') }, '--json'))).toHaveLength(1);
+  });
+  it('a function inside a copied one is not listed again, tiny ones are left out, and two in one file count', () => {
+    const outer = (n: string) => `export function ${n}(list: number[]) {\n  const inner = (v: number) => {\n    const w = v * 2 + 1; const z = w * w - v;\n    return Math.max(w, z, 10) + Math.min(w, z, 3);\n  };\n  return list.map(inner).filter(Boolean);\n}\n`;
+    expect(names(js({ 'src/a.ts': outer('one') + outer('two') }, '--json'))).toEqual([['src/a.ts:one', 'src/a.ts:two']]);
+    const tiny = 'export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));\n';
+    expect(names(js({ 'src/a.ts': tiny, 'src/b.ts': tiny, 'src/c.ts': tiny }, '--json'))).toEqual([]);
+    expect(names(js({ 'src/a.ts': tiny, 'src/b.ts': tiny, 'src/c.ts': tiny, 'src/d.ts': tiny }, '--json'))[0]).toHaveLength(4);
+  });
+  it('changes neither the pick nor the advice, and says nothing when there is none', () => {
+    const j = js({ 'src/a.ts': clean, 'src/b.ts': clean }, '--json').json();
+    expect(j.pick.pick).toBe('none');
+    expect(j.limits.suggest).toEqual([]);
+    expect(js({ 'src/a.ts': clean }).out).toMatch(/^same function in more than one place: 0$/m);
+  });
+  it('Python: docstrings, comments, types and own names do not matter; decorators, defaults and outside names do', () => {
+    const f = (name: string, v: string, extra = '', deco = '', sig = '') => `${deco}def ${name}(${v}${sig}):\n${extra}    out = ${v}.strip().lower()\n    parts = [p for p in out.split("-") if p]\n    return "-".join(parts)[:40]\n`;
+    const py = (b: string) => names(measure(null, ['--json', 'app'], write({ 'app/a.py': f('clean', 'raw'), 'app/b.py': b })));
+    expect(py(f('slug', 'text', '    """Doc."""\n    # note\n', '', ': str'))).toEqual([['app/a.py:clean', 'app/b.py:slug']]);
+    expect(py(f('slug', 'text').replace('40', '50'))).toEqual([]);
+    expect(py(f('slug', 'text', '', '@cache\n'))).toEqual([]);
+    expect(py(f('slug', 'text', '', '', '=None'))).toEqual([]);
+    const stub = 'class C:\n    def run(self, one, two, three, four=None, five=None, six=None, seven=None):\n        """Doc."""\n        ';
+    for (const body of ['...', 'pass', 'raise NotImplementedError', 'raise NotImplementedError("run")']) {
+      expect(names(measure(null, ['--json', 'app'], write({ 'app/a.py': `${stub}${body}\n`, 'app/b.py': `${stub}${body}\n` }))), body).toEqual([]);
+    }
+    expect(py(f('slug', 'text').replace('text.strip()', 'tidy(text)'))).toEqual([]);
+    expect(py(`class C:\n${f('slug', 'x').replace(/^/gm, '    ')}\n`)).toEqual([['app/a.py:clean', 'app/b.py:C.slug']]);
+  });
+  it('--functions lists every named function with its arguments, for grouping by what they do', () => {
+    const list = { 'src/a.ts': 'export function one(a: string, { b, c }: X, ...rest: T[]) {\n  const inner = () => a;\n  return inner() + b + c + rest;\n}\nexport const two = async (x = 1) => x;\n[1].map((v) => v);\nclass K {\n  three() { return 1; }\n}\n', 'src/b.ts': 'export const n = 1;\n' };
+    const r = js(list, '--functions');
+    expect(r.code).toBe(0);
+    expect(r.out).toBe('src/a.ts: 1 one(a, { b, c }, ...rest); 5 two(x); 8 three()\n');
+    const py = measure(null, ['--functions', 'app'], write({ 'app/a.py': 'class C:\n    def go(self, a, *b, c=1, **d):\n        def inner():\n            pass\n\nasync def f(x: int):\n    return x\n' }));
+    expect(py.out).toBe('app/a.py: 2 C.go(self, a, *b, c, **d); 6 f(x)\n');
+  });
+  it('--functions without typescript says why there is no list', () => {
+    const g = cruise({ 'src/a.ts': [] });
+    const r = measure(g, ['--functions', 'src'], (d) => { mkdirSync(path.join(d, 'src')); writeFileSync(path.join(d, 'src/a.ts'), 'x\n'); });
+    expect(r.code).toBe(2);
+    expect(r.out).toContain('typescript');
+  });
+});

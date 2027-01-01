@@ -19,7 +19,7 @@
 | 2 | Package boundaries | v1.10, optional, block by default |
 | 6 | "Where things go" section for agents | v1.10, optional |
 | 7 | Trend report | next: compare a run with an earlier one |
-| 3 | Copy detection | later, as a report |
+| 3 | Copy detection | v1.12, as a report |
 | 4 | Dead code | v1.11 for files only tests import; the rest later, as a report |
 | 5 | Restructuring plan for flat repos | its own project |
 
@@ -55,14 +55,13 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 - **Challenges:** whether it changes what agents do is unproven.
 - **Still open:** are there fewer blocked commits with the section than without?
 
-## 3. Copy detection (later, as a report)
+## 3. Copy detection (v1.12, as a report)
 
-[jscpd](https://github.com/kucherenko/jscpd) for copied blocks. The message should name the existing copy.
+`measure.mjs` lists functions that stand in more than one place, and `duplicates.md` is the guide for the rest.
 
-- **Pros:** aims at the helper written three times. jscpd has its own list of known copies and a `--fail-on-new-clones` exit code; on a small fixture (5.4.4) it let the listed pair through and blocked a third copy. So this is mostly wiring.
-- **Cons:** finds copied text, not the same idea written differently, which agents do a lot.
-- **Challenges:** the threshold. The trial found 76 copies at 50 tokens and 8 at 100, the longest 23 lines. Its list can be regenerated to absorb a new copy, so it needs a guard. Some repetition is better than a bad shared helper.
-- **First step:** run it on two or three real apps and read the hits by hand.
+- **Why not jscpd for this:** it was the plan, and it misses short helpers, which are what agents write again. On NanoClaw it caught 6 of 22 groups of identical functions at 50 tokens, and 15 at 30 tokens in a list of 304 pairs. It stays in the guide for copied blocks inside functions. The measuring step already parses every function, so comparing them needs nothing installed.
+- **Written differently:** a list of names and arguments, grouped by a Claude session, then read. 9 of 17 groups in one trial were the same job. Embeddings were not tried; the list was small enough to read.
+- **Still open:** how often a listed copy is worth merging. Only the trial repo's groups were read.
 
 ## 4. Dead code (later, as a report)
 
