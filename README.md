@@ -1,6 +1,6 @@
 # spaghetti-guard
 
-A Claude Code skill for codebases that have turned into spaghetti, written with AI agents or not. It does two things. **It checks:** it measures the mess, names the one or two files or loops that cost you most, and guides cleaning them up in small safe steps. **And it can guard:** where a rule is worth holding, it installs git hooks or a lint rule that stop new mess at commit. Every repo can use the check; only some need a guard.
+A Claude Code skill for codebases that have turned into spaghetti, written with AI agents or not. It does two things. **It checks:** it measures the mess, names the files, loops and copied functions that cost you most, and guides cleaning them up in small safe steps. **And it can guard:** where a rule is worth holding, it installs git hooks or a lint rule that stop new mess at commit. Every repo can use the check; only some need a guard.
 
 - **Start with the check,** before a large feature or once a month: ask Claude to "check this repo with spaghetti-guard".
 - **It reports and proposes.** Nothing is changed or installed without your yes, and "nothing needed" is a common answer.
@@ -42,7 +42,7 @@ Agents add tests with almost every change, and nothing pushes them to remove any
 
 ## The same helper, written again
 
-Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. Running those side by side on awkward input is what found the real bugs in the trials.
+Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. Running those side by side on awkward input is what found the real bugs in the trials: a settings change that was silently lost, a mail parser that could take a stranger's message for the owner's. Ask Claude to "look for duplicate functions with spaghetti-guard"; plan on about half an hour for one area.
 
 ## What the full guard does (spaghetti between files)
 

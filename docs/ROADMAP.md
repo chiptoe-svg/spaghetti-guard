@@ -1,11 +1,11 @@
 # Roadmap
 
-## Direction (2026-12-27)
+## Direction (2027-01-01)
 
 **A check for every repo, run now and then, and guards to install where a clear-cut rule is worth holding.**
 
 - **What the trials showed** (#1, #6, #12 to #15, #17): every repo got something from the measuring step and the splitting guide, and none was a good subject for a guard that warns about size. The first repo still uses the import gate, which fits it.
-- **So the work goes into the check:** right advice first (v1.11), then a comparison with the last run.
+- **So the work goes into the check:** right advice first (v1.11), duplicate functions (v1.12), then a comparison with the last run.
 - **The guards (`layers.md`, `limits.md`) stay as they are.** Fixes, yes; new features only when a repo that uses it needs one. Size limits are out of its sample settings.
 - **What we do not know:** nobody has worked with v1.10's warnings, so whether agents act on them is open. All trial repos belong to one owner, and the reports were written by Claude sessions.
 

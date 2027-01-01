@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Docs only: `SKILL.md`, the README and the roadmap say more about duplicate functions, and that reading TypeScript and JavaScript functions needs the `typescript` package.
+
 ## v1.12 (2027-01-01)
 
 **Finding the same function written more than once** (#4, suggestion 3):
