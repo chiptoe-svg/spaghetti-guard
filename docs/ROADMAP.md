@@ -5,7 +5,7 @@
 **A check for every repo, run now and then, and guards to install where a clear-cut rule is worth holding.**
 
 - **What the trials showed** (#1, #6, #12 to #15, #17): every repo got something from the measuring step and the splitting guide, and none was a good subject for a guard that warns about size. The first repo still uses the import gate, which fits it.
-- **So the work goes into the check:** right advice first (v1.11), duplicate functions (v1.12), then a comparison with the last run.
+- **So the work goes into the check:** right advice first (v1.11), duplicate functions (v1.12), a comparison with an earlier commit (v1.13). Next: use it for a while before adding more.
 - **The guards (`layers.md`, `limits.md`) stay as they are.** Fixes, yes; new features only when a repo that uses it needs one. Size limits are out of its sample settings.
 - **What we do not know:** nobody has worked with v1.10's warnings, so whether agents act on them is open. All trial repos belong to one owner, and the reports were written by Claude sessions.
 
@@ -18,7 +18,7 @@
 | 1 | Size limits | v1.10, optional, off in the sample settings since v1.11 |
 | 2 | Package boundaries | v1.10, optional, block by default |
 | 6 | "Where things go" section for agents | v1.10, optional |
-| 7 | Trend report | next: compare a run with an earlier one |
+| 7 | Trend report | v1.13 |
 | 3 | Copy detection | v1.12, as a report |
 | 4 | Dead code | v1.11 for files only tests import; the rest later, as a report |
 | 5 | Restructuring plan for flat repos | its own project |
@@ -74,14 +74,13 @@ Only the named folder may import the database package, call `fetch`, or read `pr
 - **Done (v1.11):** `measure.mjs` lists files that only tests import, with the chain behind them. On NanoClaw the import graph alone named 12, and nearly all were in use: helpers for tests, or used from a folder that was not measured. It now also searches the repo for the name; on NanoClaw and docling 3 were left, all three unused by anything but their tests.
 - **First step:** a report the owner reads. Block commits only on a repo where the report has been clean for a while.
 
-## 7. Trend report (next)
+## 7. Trend report (v1.13)
 
-One command that prints the counts over time from the lists' git history.
+`trend.mjs` compares an older commit with today's files.
 
-- **Pros:** shows whether cleanup is moving. Reads what is already committed, changes nothing, so it is low risk.
-- **Cons:** helps the owner, not the code.
-- **Challenges:** a changed limit makes a jump that is not progress or decay, so setting changes must be marked. History before a list existed cannot be shown.
-- **First step:** let `measure.mjs` read the `--json` of an earlier run and print what changed: long and busy files, loops, files only tests use. Nothing installed in the repo, and it never blocks (#15).
+- **Why not from a saved report, or from the lists' git history,** as first planned: git already holds the old code. Measuring it again with today's script needs nothing kept in the repo, works for any date, and a new version of the script cannot look like progress or decay.
+- **Tried on** NanoClaw's history: over three months (416 commits), long files went from 15 to 21 and copied functions from 25 to 46, in about 9 seconds. It named one pair of copies that had drifted apart; read by hand, it was a real fix that had reached only one of them.
+- **Still open:** whether owners run it, and whether the sizes of change worth a line are right (20 lines for a file, 10 for a function: judgment).
 
 ## 5. Restructuring plan for flat repos (its own project)
 

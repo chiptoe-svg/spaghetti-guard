@@ -1,8 +1,15 @@
 # Changelog
 
-## Unreleased
+## v1.13 (2027-01-01)
 
-Docs only: `SKILL.md`, the README and the roadmap say more about duplicate functions, and that reading TypeScript and JavaScript functions needs the `typescript` package.
+**What got better or worse** (#4, suggestion 7; #15):
+- **New: `reference/trend.mjs`.** `--since "1 month ago"`, or a tag, commit or date, compares that commit with today's files: long files and functions, import loops, copied functions, files only tests import. Same script for both, nothing saved in the repo, never blocks. "Again, later" in `SKILL.md` says how to read it.
+- **Copies that drifted apart** come first in it: one was changed, the other was not.
+- `measure.mjs`: new option `--sizes`, which puts every file and function in `--json`. `trend.mjs` uses it; nothing else changed.
+
+Also: `SKILL.md`, the README and the roadmap say more about duplicate functions, and that reading TypeScript and JavaScript functions needs the `typescript` package.
+
+Nothing to copy again. The guards did not change.
 
 ## v1.12 (2027-01-01)
 

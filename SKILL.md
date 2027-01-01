@@ -14,6 +14,7 @@ Three kinds of mess build up in fast-written code: imports that run in every dir
 | Untangle existing import loops and upward imports | [cleanup.md](cleanup.md) |
 | Find slow, useless and missing tests, and code only tests use | [tests.md](tests.md) |
 | Find the same function written more than once | [duplicates.md](duplicates.md) |
+| See what got better or worse since last time | this file, "Again, later" |
 | Guard: the full layer gate, if that was the pick and the owner wants it | [layers.md](layers.md) |
 | Guard: keep a package in one folder on every commit; JS, TS and Python | [limits.md](limits.md) |
 | Write code in a repo that has the gate, or get unblocked | this file, "When the check blocks you" |
@@ -69,6 +70,26 @@ Before grandfathering anything in **cycles** or **Python**, show the owner the c
 **Installing the hook (cycles and Python).** Add the check command to the repo's existing pre-commit hook (husky, lefthook, the `pre-commit` framework, or `.git/hooks`). If there is none, create `.githooks/pre-commit` (`#!/bin/sh` then the command, `chmod +x`) and set `git config core.hooksPath .githooks`; in a Node repo put that in a `prepare` script so every clone gets it, and in a Python repo say in the agent instructions that each clone must run it once.
 
 Say the pick and its reason in the repo's agent instructions, so the next agent does not install the full gate on top.
+
+### Again, later
+
+Run this a month on, before a large feature, or after a cleanup. It compares an older commit with the files as they are now:
+
+```sh
+node ~/.claude/skills/spaghetti-guard/reference/trend.mjs --since "1 month ago" <source folders>   # or a tag, a commit, 2026-12-01
+```
+
+It measures both with the same script, so nothing has to be saved from the last run and nothing is added to the repo. It takes the same `--ignore`, `--with-tests` and `--ts-config` as `measure.mjs`, and `--json`. The report: a table of counts, then what got **worse** and what got **better** (long files and functions, import loops, copied functions, files only tests import), then long files that keep changing. It never blocks: it exits 0 whatever it finds, and 2 when it could not compare.
+
+How to read it:
+- **"copies drifted apart"** comes first because it can be a bug: one copy was changed and the other was not. Look up what the change was, and ask whether the other needed it.
+- **"new import loop"** is cheapest to undo now, while one commit made it.
+- **Growth** is a lead. In a repo that is growing, some long files are normal; the ones to name to the owner are those that grew most or keep changing.
+- Tell the owner two or three things, not the whole list, and offer one.
+
+What it does not see: a file that was moved but not yet added to git counts as a new one, and generated or git-ignored files are not in the old commit. Packages are those installed today.
+
+**On a schedule or in CI,** if the owner wants it: run it monthly and post the text. It needs the history (`fetch-depth: 0` on GitHub Actions). Do not turn it into a check that fails.
 
 ### One rule
 

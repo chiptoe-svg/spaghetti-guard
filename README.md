@@ -44,6 +44,10 @@ Agents add tests with almost every change, and nothing pushes them to remove any
 
 Agents often write a helper that already exists. The copies then drift apart: one gets the fix, the others do not. The measuring step lists functions that stand in more than one place, even with other variable names. `duplicates.md` goes on to the ones no text comparison can find: the same job, written differently. Running those side by side on awkward input is what found the real bugs in the trials: a settings change that was silently lost, a mail parser that could take a stranger's message for the owner's. Ask Claude to "look for duplicate functions with spaghetti-guard"; plan on about half an hour for one area.
 
+## Is it getting better or worse?
+
+Ask Claude "what got worse since last month?". The trend report measures an older commit and today's files with the same script, and lists what changed: new long files, new import loops, new copies, and what was cleaned up. Nothing is saved in the repo, and it never blocks. On one repo's last three months it also found a fix that had reached only one of two identical functions.
+
 ## What the full guard does (spaghetti between files)
 
 1. **Puts the code in floors, like a building.** For example: 0 basic types and rules, 1 database, 2 outside services, 3 features, 4 screens. Code may use its own floor or the floors below, never a floor above. Separate areas also may not depend on each other in a circle, where A needs B and B needs A. You decide the floors once, in one table.
@@ -125,7 +129,7 @@ Also drawn on: [dependency-cruiser](https://github.com/sverweij/dependency-cruis
 - `limits.md`: an optional, lighter guard: packages that only one folder may import, for TypeScript, JavaScript and Python. Size limits can be added. Each rule blocks or only warns, as you choose.
 - `cleanup.md`: how to remove the existing exceptions safely, cheapest first.
 - `reference/`: the working implementation to copy into a repo. It includes:
-  - the measuring script (`measure.mjs`, with `measure_python.py` for Python);
+  - the measuring script (`measure.mjs`, with `measure_python.py` for Python) and the trend report (`trend.mjs`);
   - the full guard: the checker (dependency-cruiser 18.9.1 plus a check for circles between areas), its git hooks (a pre-commit snippet, pre-merge-commit and pre-push) and a layer graph generator (`pnpm lint:deps --graph`);
   - the lighter guard: `limits.mjs`, its hook script `limits-gate.sh` and sample settings;
   - the tests.

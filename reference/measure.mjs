@@ -96,13 +96,14 @@ class Fail extends Error {}
 // ---- input ----
 
 function parseArgs(argv) {
-  const out = { json: false, from: null, tsConfig: null, withTests: false, functions: false, help: false, ignore: [], folders: [] };
+  const out = { json: false, from: null, tsConfig: null, withTests: false, functions: false, sizes: false, help: false, ignore: [], folders: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') out.help = true;
     else if (a === '--json') out.json = true;
     else if (a === '--with-tests') out.withTests = true;
     else if (a === '--functions') out.functions = true;
+    else if (a === '--sizes') out.sizes = true; // for trend.mjs: every file and function in --json
     else if (a === '--from' || a === '--ts-config' || a === '--ignore') {
       const v = argv[++i];
       if (!v || v.startsWith('-')) throw new Fail(`${a} needs a ${a === '--ignore' ? 'path' : 'file'}`);
@@ -458,7 +459,7 @@ const adjacencyOf = (pairs) => {
   return adj;
 };
 
-function measureGraph(json, folders, { withTests = false, ignored = () => false, gitIgnored = () => false, tsConfig = null, lang = JS, read = null } = {}) {
+function measureGraph(json, folders, { withTests = false, ignored = () => false, gitIgnored = () => false, tsConfig = null, lang = JS, read = null, withSizes = false } = {}) {
   const byRoot = new Map(); // source folder -> code files
   let testFilesLeftOut = 0;
   let skippedComponentFiles = 0;
@@ -580,7 +581,7 @@ function measureGraph(json, folders, { withTests = false, ignored = () => false,
   });
 
   const sizes = new Map();
-  const { copied, ...limits } = measureLimits(json, files, flattest.share > 0.5, lang, read, sizes);
+  const { copied, ...limits } = measureLimits(json, files, flattest.share > 0.5, lang, read, sizes, withSizes);
   const alone = onlyTests(json, files, lang, (f) => ignored(f) || gitIgnored(f));
   const found = alone.files.map((x) => ({ file: x.file, lines: sizes.get(x.file) ?? 0, namedIn: x.namedIn }));
   const unused = found.filter((x) => !x.namedIn).map(({ file, lines }) => ({ file, lines }));
@@ -1159,6 +1160,17 @@ function functionName(ts, n, sf) {
 /** Is function b inside function a of the same file? */
 const holds = (a, b) => a !== b && a.span[0] <= b.span[0] && a.span[1] >= b.span[1];
 
+/** file -> its lines, and those of each function in it (the longest, where a name stands there twice) */
+function everySize(sizes, functions) {
+  const out = Object.fromEntries(sizes.map(({ file, lines }) => [file, { lines, functions: {} }]));
+  for (const { file, name, lines, line } of functions) {
+    if (name === 'unnamed') continue;
+    const known = out[file].functions[name];
+    if (!Object.hasOwn(out[file].functions, name) || known.lines < lines) out[file].functions[name] = { lines, line };
+  }
+  return out;
+}
+
 /** file -> its import paths -> the file each leads to */
 const importsOf = (json) => new Map(json.modules.map((m) => [m.source, new Map((m.dependencies ?? []).filter((d) => d.resolved && !d.couldNotResolve).map((d) => [d.module ?? d.resolved, d.resolved]))]));
 
@@ -1264,7 +1276,7 @@ function copiesText(d) {
  * how far database packages, fetch and process.env are spread (the last two by a text search).
  * `flat`: most files sit in one folder, so a folder count says nothing and files are counted.
  */
-function measureLimits(json, files, flat, lang, readPython, sizeOf) {
+function measureLimits(json, files, flat, lang, readPython, sizeOf, withSizes) {
   const code = new Set(files);
   const spreadOf = (list) => ({ files: list.length, folders: new Set(list.map((f) => path.posix.dirname(f))).size });
   const sizes = [];
@@ -1328,7 +1340,7 @@ function measureLimits(json, files, flat, lang, readPython, sizeOf) {
   };
   const largest = sizes.slice(0, 5).map(withChanges);
   const overLimit = sizes.filter((x) => x.lines > MAX_FILE_LINES).map(withChanges);
-  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, recentCommits: recent?.recentCommits ?? null, shallow: recent?.shallow ?? false, largest, overLimit, functions: (ts || readPython) && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest, copied: (ts || readPython) && sizes.length > 0 ? copies(everyFunction, importsOf(json), generated) : null };
+  return { maxFileLines: MAX_FILE_LINES, flat, over, commits: recent?.commits ?? null, recentCommits: recent?.recentCommits ?? null, shallow: recent?.shallow ?? false, largest, overLimit, functions: (ts || readPython) && sizes.length > 0 ? { maxFunctionLines: MAX_FUNCTION_LINES, over: functions.length, largest: functions.slice(0, 5) } : null, spread: { databases, fetch: spreadOf(text.fetch), env: spreadOf(text.env) }, suggest, ...(withSizes ? { sizes: everySize(sizes, everyFunction) } : {}), copied: (ts || readPython) && sizes.length > 0 ? copies(everyFunction, importsOf(json), generated) : null };
 }
 
 /**
@@ -1614,7 +1626,7 @@ function main(argv) {
     return listFunctions(wanted(jsFiles, TEST), wanted(inside, PY_TEST).filter((f) => !PY_GENERATED.test(f)), opts.folders);
   }
   const hasJs = opts.from !== null || jsFiles.some((f) => !notInGit(f));
-  const how = { withTests: opts.withTests, ignored };
+  const how = { withTests: opts.withTests, ignored, withSizes: opts.sizes };
   if (opts.tsConfig && !existsSync(opts.tsConfig)) throw new Fail(`--ts-config ${opts.tsConfig}: no such file`);
   const measureJs = () => {
     const json = opts.from ? parseGraph(readFrom(opts.from), opts.from) : cruise(opts.folders, opts.tsConfig);

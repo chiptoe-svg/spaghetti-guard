@@ -1,0 +1,381 @@
+// What got better or worse since an older commit. It measures that commit and the files as they are
+// now with the same script (measure.mjs, next to this file) and compares the two.
+//   node trend.mjs [--since <commit, tag, branch or date>] [--json] <source folders...>
+// Reports and never blocks: exit 0 whatever it finds, 2 when it could not compare. Nothing is kept
+// in the repo: the older commit is laid out in a temp folder, which is removed again.
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const MEASURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'measure.mjs');
+const DEFAULT_SINCE = '1 month ago';
+// Judgment, like the limits themselves: smaller changes are not worth a line.
+const FILE_GREW = 20;
+const FUNCTION_GREW = 10;
+const ON_ITS_WAY = { lines: 300, grew: 50 };
+const BUSY = 3; // commits
+const SHOWN = 5; // of each kind; all of them in --json
+
+const USAGE = `Usage: node trend.mjs [--since <commit, tag, branch or date>] [--json] [--with-tests] [--ignore <path>]... [--ts-config <file>] <source folders...>
+  Run from the repo root, with the folders you give to measure.mjs.
+  --since   what to compare with (default: "${DEFAULT_SINCE}"), such as v1.2, main~50, 2026-12-01 or "3 weeks ago"`;
+
+class Fail extends Error {}
+
+function parseArgs(argv) {
+  const o = { since: DEFAULT_SINCE, json: false, help: false, tsConfig: null, pass: [], folders: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '-h' || a === '--help') o.help = true;
+    else if (a === '--json') o.json = true;
+    else if (a === '--with-tests') o.pass.push(a);
+    else if (a === '--since' || a === '--ignore' || a === '--ts-config') {
+      const v = argv[++i];
+      if (!v || v.startsWith('-')) throw new Fail(`${a} needs a value\n${USAGE}`);
+      if (a === '--since') o.since = v;
+      else if (a === '--ts-config') o.tsConfig = v;
+      else o.pass.push(a, v);
+    } else if (a.startsWith('-')) throw new Fail(`unknown option ${a}\n${USAGE}`);
+    else o.folders.push(a);
+  }
+  if (!o.help && o.folders.length === 0) throw new Fail(`name the source folders\n${USAGE}`);
+  return o;
+}
+
+// ---- git ----
+
+function git(args, opts = {}) {
+  const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 1 << 28, ...opts });
+  return { ok: r.status === 0, out: r.stdout ?? '', err: (r.stderr || r.error?.message || '').trim() };
+}
+
+/** The commit `since` names. Git takes any word for a date, and reads one it does not know as today. */
+function commitOf(since) {
+  if (!git(['rev-parse', '--verify', '-q', 'HEAD']).ok) throw new Fail('this is not a git repo with commits, so there is nothing to compare with');
+  const named = git(['rev-parse', '--verify', '-q', `${since}^{commit}`]);
+  if (named.ok) return named.out.trim();
+  if (!/^\d{4}-\d{2}-\d{2}(?:[T ][\d:.Z+-]+)?$|^yesterday$|^(?:\d+|an?|one|two|three|six) (?:day|week|month|year)s?(?: ago)?$|^last (?:week|month|year)$/i.test(since)) {
+    throw new Fail(`--since ${since}: neither a commit, a tag nor a branch, nor a date such as 2026-12-01 or "3 weeks ago"`);
+  }
+  const found = git(['rev-list', '-1', '--first-parent', `--before=${since}`, 'HEAD']).out.trim();
+  if (found) return found;
+  const shallow = git(['rev-parse', '--is-shallow-repository']).out.trim() === 'true';
+  const first = git(['log', '--first-parent', '--format=%cs', 'HEAD']).out.trim().split('\n').at(-1);
+  throw new Fail(shallow ? `this clone holds no commit from before ${since}: it is shallow (git fetch --unshallow)` : `no commit from before ${since}: the first commit here is from ${first}`);
+}
+
+/** Lay `commit` out in `dir`, without touching the repo's own index or files. Returns where and how to measure there. */
+function layOut(commit, dir) {
+  const top = git(['rev-parse', '--show-toplevel']).out.trim();
+  const prefix = git(['rev-parse', '--show-prefix']).out.trim();
+  const tree = path.join(dir, 'tree');
+  mkdirSync(tree);
+  // The real repo, seen with other files: `git grep` and `git ls-files` then answer for the old commit.
+  const env = {
+    ...process.env,
+    GIT_DIR: git(['rev-parse', '--absolute-git-dir']).out.trim(),
+    GIT_INDEX_FILE: path.join(dir, 'index'),
+    GIT_WORK_TREE: tree,
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_LFS_SKIP_SMUDGE: '1',
+  };
+  for (const args of [['read-tree', commit], ['checkout-index', '-a', '-f', '-q']]) {
+    const r = git(args, { env, cwd: tree });
+    if (!r.ok) throw new Fail(`could not lay out the older commit: ${r.err}`);
+  }
+  const cwd = path.join(tree, prefix);
+  mkdirSync(cwd, { recursive: true });
+  // Packages are those of today; a link, so nothing is copied or installed.
+  for (const at of new Set(['', prefix])) {
+    const [real, link] = [path.join(top, at, 'node_modules'), path.join(tree, at, 'node_modules')];
+    if (existsSync(real) && !existsSync(link)) symlinkSync(real, link, 'junction');
+  }
+  return { cwd, env };
+}
+
+/** Today's path of every file that was renamed since. */
+function renamesSince(commit) {
+  const parts = git(['-c', 'diff.renameLimit=5000', 'diff', '-M', '--diff-filter=R', '--name-status', '--relative', '-z', commit, '--', '.']).out.split('\0');
+  const out = new Map();
+  for (let i = 0; i + 2 < parts.length; i += 3) out.set(parts[i + 1], parts[i + 2]);
+  return out;
+}
+
+function commitsPerFile(commit) {
+  const counts = new Map();
+  for (const f of git(['log', '--no-merges', '--relative', '--name-only', '--format=', '-z', `${commit}..HEAD`]).out.split(/[\0\n]/)) if (f) counts.set(f, (counts.get(f) ?? 0) + 1);
+  return counts;
+}
+
+// ---- measuring ----
+
+function measure(args, opts) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [MEASURE, '--json', '--sizes', ...args], { stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+    const [out, err] = [[], []];
+    child.stdout.on('data', (c) => out.push(c));
+    child.stderr.on('data', (c) => err.push(c));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) return resolve({ failed: Buffer.concat(err).toString().replace(/^measure: /, '').trim() || `measure.mjs stopped (exit ${code})` });
+      return resolve({ report: JSON.parse(Buffer.concat(out).toString()) });
+    });
+  });
+}
+
+const PYTHON = 'Python';
+/** language -> its part of a report */
+const partsOf = (r) => new Map([[r.language, r], ...(r.python && !r.python.failed ? [[PYTHON, r.python]] : [])]);
+
+/** What is compared, for one language; `today` turns a path into today's. */
+function facts(part, today) {
+  if (!part) return { files: new Map(), functions: new Map(), loops: [], folderLoops: [], copies: [], unused: new Map(), limits: null };
+  const files = new Map();
+  const functions = new Map();
+  for (const [file, { lines, functions: list }] of Object.entries(part.limits.sizes)) {
+    files.set(today(file), lines);
+    for (const [name, f] of Object.entries(list)) functions.set(`${today(file)}\0${name}`, { file: today(file), name, lines: f.lines });
+  }
+  // The loops that count toward the pick: those that are there when the files load.
+  const cycles = part.language === PYTHON ? part.fileCycles.atLoad : part.fileCycles.withoutLazy;
+  const loops = cycles.cycles.map((c) => c.map(today));
+  const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+  return {
+    files,
+    functions,
+    loops,
+    folderLoops: part.folderLoops.filter((l) => !l.lazyOnly && !l.throughRoot).map((l) => l.folders.map(today)).filter((f) => !loops.some((l) => same(l, f))),
+    copies: (part.duplicates?.groups ?? []).filter((g) => !g.generated).map((g) => g.places.map((p) => ({ ...p, file: today(p.file) }))),
+    copiesRead: part.duplicates !== null,
+    unused: new Map(part.onlyTests.list.map((f) => [today(f.file), f.lines])),
+    limits: { file: part.limits.maxFileLines, function: part.limits.functions?.maxFunctionLines ?? null },
+    unreadable: part.unparsed?.count ?? 0,
+    unresolved: part.unresolved.local.count,
+  };
+}
+
+// ---- comparing ----
+
+function compare(then, now, commits) {
+  const worse = [];
+  const better = [];
+  const limits = now.limits ?? then.limits;
+  const byName = (a, b) => (a < b ? -1 : 1);
+
+  const long = { more: [], grew: [], near: [], less: [], gone: [] };
+  for (const [file, lines] of now.files) {
+    const was = then.files.get(file) ?? null;
+    if (lines > limits.file && (was === null || was <= limits.file)) long.more.push({ kind: 'long-file', file, then: was, now: lines });
+    else if (lines > limits.file && lines - was >= FILE_GREW) long.grew.push({ kind: 'long-file-grew', file, then: was, now: lines });
+    else if (was > limits.file && lines <= limits.file) long.less.push({ kind: 'long-file-shrunk', file, then: was, now: lines });
+    else if (was > limits.file && was - lines >= FILE_GREW) long.less.push({ kind: 'long-file-smaller', file, then: was, now: lines });
+    else if (was !== null && lines <= limits.file && lines >= ON_ITS_WAY.lines && lines - was >= ON_ITS_WAY.grew) long.near.push({ kind: 'file-near-limit', file, then: was, now: lines });
+  }
+  for (const [file, lines] of then.files) if (lines > limits.file && !now.files.has(file)) long.gone.push({ kind: 'long-file-gone', file, then: lines, now: null });
+
+  const fn = { more: [], grew: [], less: [], gone: [] };
+  const max = limits.function;
+  const moved = new Map(); // a long function that is gone from one file and there in another under the same name
+  for (const [key, f] of then.functions) if (f.lines > max && !now.functions.has(key)) moved.set(f.name, moved.has(f.name) ? null : f);
+  for (const [key, f] of max === null ? [] : now.functions) {
+    let was = then.functions.get(key) ?? null;
+    if (!was && f.lines > max && moved.get(f.name)) {
+      was = moved.get(f.name);
+      moved.delete(f.name);
+    }
+    const entry = { file: f.file, name: f.name, then: was?.lines ?? null, now: f.lines };
+    if (f.lines > max && (!was || was.lines <= max)) fn.more.push({ kind: 'long-function', ...entry });
+    else if (f.lines > max && f.lines - was.lines >= FUNCTION_GREW) fn.grew.push({ kind: 'long-function-grew', ...entry });
+    else if (was?.lines > max && f.lines <= max) fn.less.push({ kind: 'long-function-shrunk', ...entry });
+    else if (was?.lines > max && was.lines - f.lines >= FUNCTION_GREW) fn.less.push({ kind: 'long-function-smaller', ...entry });
+  }
+  for (const f of moved.values()) if (f) fn.gone.push({ kind: 'long-function-gone', file: f.file, name: f.name, then: f.lines, now: null });
+
+  const most = (list) => list.sort((a, b) => (b.now ?? b.then) - (a.now ?? a.then) || byName(a.file, b.file));
+  const grown = (list) => list.sort((a, b) => b.now - b.then - (a.now - a.then) || byName(a.file, b.file));
+  worse.push(...most(long.more), ...grown(long.grew), ...grown(long.near), ...most(fn.more), ...grown(fn.grew));
+  better.push(...most(long.less), ...most(long.gone), ...most(fn.less), ...most(fn.gone));
+
+  for (const [what, a, b] of [['loop', then.loops, now.loops], ['folder-loop', then.folderLoops, now.folderLoops]]) {
+    const touches = (x, y) => x.some((f) => y.includes(f));
+    for (const n of b) {
+      const before = a.filter((t) => touches(t, n));
+      const added = n.filter((f) => !before.some((t) => t.includes(f)));
+      if (before.length === 0) worse.push({ kind: what, members: n });
+      else if (added.length > 0 || before.length > 1) worse.push({ kind: `${what}-grew`, then: Math.max(...before.map((t) => t.length)), now: n.length, added, members: n });
+    }
+    for (const t of a) {
+      const after = b.filter((n) => touches(t, n));
+      const left = t.filter((f) => !after.some((n) => n.includes(f)));
+      if (after.length === 0) better.push({ kind: `${what}-gone`, members: t });
+      else if (left.length > 0) better.push({ kind: `${what}-shrunk`, then: t.length, now: t.length - left.length, left, members: t });
+    }
+  }
+
+  const at = (p) => `${p.file}\0${p.name}`;
+  if (then.copiesRead !== false && now.copiesRead !== false) {
+    const copiedThen = new Set(then.copies.flat().map(at));
+    for (const g of now.copies) {
+      const fresh = g.filter((p) => !copiedThen.has(at(p)));
+      if (fresh.length === 0) continue;
+      const added = fresh.filter((p) => !then.functions.has(at(p)));
+      let places = added.length > 0 ? added : fresh;
+      if (places.length === g.length) places = places.slice(1); // one of them is the original
+      worse.push({ kind: 'copy', places, sameAs: g.find((p) => !places.includes(p)) });
+    }
+    const copiedNow = new Map(now.copies.flatMap((g, i) => g.map((p) => [at(p), i])));
+    for (const g of then.copies) {
+      const left = g.filter((p) => now.functions.has(at(p)));
+      const groups = new Set(left.map((p) => copiedNow.get(at(p)) ?? at(p)));
+      if (left.length > 1 && groups.size > 1) worse.unshift({ kind: 'copies-drifted', places: left }); // first: a fix that missed one of them is a bug
+      else if (left.length < g.length) better.push({ kind: 'copy-gone', places: g.filter((p) => !left.includes(p)), name: g[0].name });
+    }
+  }
+
+  for (const [file, lines] of now.unused) if (!then.unused.has(file)) worse.push({ kind: 'only-tests', file, lines });
+  for (const [file, lines] of then.unused) if (!now.unused.has(file)) better.push({ kind: now.files.has(file) ? 'in-use-again' : 'unused-gone', file, lines });
+
+  const named = new Set(worse.concat(better).map((x) => x.file));
+  const busy = [...now.files]
+    .filter(([f, lines]) => lines > limits.file && !named.has(f) && (commits.get(f) ?? 0) >= BUSY)
+    .map(([file, lines]) => ({ file, lines, commits: commits.get(file) }))
+    .sort((a, b) => b.commits - a.commits || b.lines - a.lines);
+
+  const sum = (m) => [...m.values()].reduce((n, x) => n + x, 0);
+  const over = (m, limit) => [...m.values()].filter((x) => (x.lines ?? x) > limit).length;
+  const row = (label, f) => ({ label, then: f(then), now: f(now) });
+  const counts = [
+    row('files', (x) => x.files.size),
+    row('lines of code', (x) => sum(x.files)),
+    row(`files over ${limits.file} lines`, (x) => over(x.files, limits.file)),
+    ...(max === null ? [] : [row(`functions over ${max} lines`, (x) => over(x.functions, max))]),
+    row('files in import loops', (x) => x.loops.flat().length),
+    row('loops between folders', (x) => x.folderLoops.length),
+    ...(then.copiesRead === false || now.copiesRead === false ? [] : [row('copied functions', (x) => x.copies.flat().length)]),
+    row('files only tests import', (x) => x.unused.size),
+  ];
+  return { counts, worse, better, busy };
+}
+
+// ---- report ----
+
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const some = (list, n = 6) => `${list.slice(0, n).join(', ')}${list.length > n ? `, ... (${list.length})` : ''}`;
+const place = (p) => `${p.file}:${p.line} ${p.name}`;
+const change = (x) => (x.then === null ? `${x.now} lines` : x.now === null ? `${x.then} lines` : `${x.then} to ${x.now} lines`);
+
+function say(x, limit) {
+  const inFile = `${x.name} in ${x.file}, ${change(x)}`;
+  switch (x.kind) {
+    case 'long-file': return `now a long file: ${x.file}, ${change(x)}${x.then === null ? ' (new file)' : ''}`;
+    case 'long-file-grew': return `long file grew: ${x.file}, ${change(x)}`;
+    case 'file-near-limit': return `on its way to ${limit} lines: ${x.file}, ${change(x)}`;
+    case 'long-file-shrunk': return `no longer a long file: ${x.file}, ${change(x)}`;
+    case 'long-file-smaller': return `long file shrank: ${x.file}, ${change(x)}`;
+    case 'long-file-gone': return `long file gone: ${x.file}, ${change(x)}`;
+    case 'long-function': return `now a long function: ${inFile}`;
+    case 'long-function-grew': return `long function grew: ${inFile}`;
+    case 'long-function-shrunk': return `no longer a long function: ${inFile}`;
+    case 'long-function-smaller': return `long function shrank: ${inFile}`;
+    case 'long-function-gone': return `long function gone: ${inFile}`;
+    case 'loop': return `new import loop: ${some(x.members)}`;
+    case 'loop-grew': return `import loop grew: ${x.then} to ${x.now} files${x.added.length > 0 ? `, new in it: ${some(x.added)}` : ', two loops became one'}`;
+    case 'loop-gone': return `import loop gone: ${some(x.members)}`;
+    case 'loop-shrunk': return `import loop shrank: ${x.then} to ${x.now} files, out of it: ${some(x.left)}`;
+    case 'folder-loop': return `new loop between folders: ${some(x.members)}`;
+    case 'folder-loop-grew': return `loop between folders grew: ${x.then} to ${x.now}${x.added.length > 0 ? `, new in it: ${some(x.added)}` : ', two loops became one'}`;
+    case 'folder-loop-gone': return `loop between folders gone: ${some(x.members)}`;
+    case 'folder-loop-shrunk': return `loop between folders shrank: ${x.then} to ${x.now}, out of it: ${some(x.left)}`;
+    case 'copy': return `new copy: ${some(x.places.map(place))}, same as ${place(x.sameAs)}`;
+    case 'copies-drifted': return `copies drifted apart: ${some(x.places.map((p) => `${p.name} in ${p.file}`))}; did the others need that change too?`;
+    case 'copy-gone': return `copy gone: ${some(x.places.map((p) => `${p.name} in ${p.file}`))}`;
+    case 'only-tests': return `now imported only by tests: ${x.file}`;
+    case 'in-use-again': return `no longer imported only by tests: ${x.file}`;
+    case 'unused-gone': return `gone: ${x.file}, which only tests imported`;
+    default: return JSON.stringify(x);
+  }
+}
+
+function block(title, list, limit) {
+  const lines = [`${title}:`];
+  const seen = new Map();
+  for (const x of list) {
+    const n = (seen.get(x.kind) ?? 0) + 1;
+    seen.set(x.kind, n);
+    if (n <= SHOWN) lines.push(`  ${say(x, limit)}`);
+    if (n === SHOWN + 1) lines.push(`  ... and ${list.filter((y) => y.kind === x.kind).length - SHOWN} more like that (all in --json)`);
+  }
+  return [...lines, ''];
+}
+
+function text(r) {
+  const lines = [`compared with ${r.since.commit.slice(0, 8)} of ${r.since.date} (${r.since.asked}), ${plural(r.since.commits, 'commit')} ago; now is the files as they are on disk`];
+  lines.push(...r.notes, '');
+  for (const p of r.parts) {
+    if (r.parts.length > 1) lines.push(`== ${p.language} ==`);
+    const width = Math.max(...p.counts.map((c) => c.label.length));
+    lines.push(`${''.padEnd(width)} ${'then'.padStart(8)} ${'now'.padStart(8)}`);
+    for (const c of p.counts) lines.push(`${c.label.padEnd(width)} ${String(c.then).padStart(8)} ${String(c.now).padStart(8)}`);
+    lines.push('');
+    if (p.worse.length > 0) lines.push(...block('worse', p.worse, p.limit));
+    if (p.better.length > 0) lines.push(...block('better', p.better, p.limit));
+    if (p.worse.length + p.better.length === 0) lines.push('nothing got better or worse that is worth a line', '');
+    for (const b of p.busy.slice(0, 3)) lines.push(`still long and busy: ${b.file}, ${b.lines} lines, changed in ${plural(b.commits, 'commit')} since then`);
+    if (p.busy.length > 0) lines.push('');
+  }
+  lines.push('A report, not a verdict: a long file can be fine, and a loop can be worth it. What to do about each: splitting.md, cleanup.md, duplicates.md and tests.md.');
+  return `${lines.join('\n')}\n`;
+}
+
+async function main(argv) {
+  const o = parseArgs(argv);
+  if (o.help) return void process.stdout.write(`${USAGE}\n`);
+  const commit = commitOf(o.since);
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'trend-')));
+  const clean = () => rmSync(dir, { recursive: true, force: true }); // removes the link to node_modules, not what is behind it
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { clean(); process.exit(130); });
+  try {
+    const old = layOut(commit, dir);
+    const notes = [];
+    const there = o.folders.filter((f) => existsSync(path.join(old.cwd, f)));
+    if (there.length === 0) throw new Fail(`none of the folders (${o.folders.join(', ')}) existed at ${commit.slice(0, 8)}; compare with a later commit`);
+    const missing = o.folders.filter((f) => !there.includes(f));
+    if (missing.length > 0) notes.push(`not there yet then: ${missing.join(', ')}`);
+    const config = o.tsConfig ? ['--ts-config', o.tsConfig] : [];
+    const configThen = o.tsConfig && existsSync(path.join(old.cwd, o.tsConfig)) ? config : [];
+    if (config.length !== configThen.length) notes.push(`${o.tsConfig} was not there yet then, so imports through aliases may be missing in the old numbers`);
+    const [a, b] = await Promise.all([measure([...o.pass, ...configThen, ...there], old), measure([...o.pass, ...config, ...o.folders], {})]);
+    if (b.failed) throw new Fail(b.failed);
+    if (a.failed) throw new Fail(`the older commit could not be measured: ${a.failed}`);
+    const renames = renamesSince(commit);
+    const today = (f) => renames.get(f) ?? f;
+    const [then, now] = [partsOf(a.report), partsOf(b.report)];
+    for (const [when, r] of [['then', a.report], ['now', b.report]]) {
+      const why = r.javascriptFailed ?? r.python?.failed;
+      if (why) notes.push(`one language could not be measured ${when}: ${why.split('\n')[0]}`);
+    }
+    const commits = commitsPerFile(commit);
+    const parts = [...new Set([...now.keys(), ...then.keys()])].map((language) => {
+      const [x, y] = [facts(then.get(language), today), facts(now.get(language), (f) => f)];
+      for (const [when, f] of [['then', x], ['now', y]]) {
+        if (f.unreadable > 0) notes.push(`${plural(f.unreadable, 'file')} could not be read ${when}, so its functions and imports are missing from those numbers`);
+        if (f.unresolved > 0) notes.push(`${plural(f.unresolved, 'local import')} could not be resolved ${when}, so a loop may be missing from those numbers`);
+      }
+      return { language, limit: (y.limits ?? x.limits).file, ...compare(x, y, commits) };
+    });
+    const since = { asked: o.since, commit, date: git(['log', '-1', '--format=%cs', commit]).out.trim(), commits: Number(git(['rev-list', '--count', `${commit}..HEAD`]).out.trim()) };
+    const report = { since, folders: o.folders, notes, parts };
+    process.stdout.write(o.json ? `${JSON.stringify(report, null, 2)}\n` : text(report));
+  } finally {
+    clean();
+  }
+}
+
+process.stdout.on('error', (e) => process.exit(e.code === 'EPIPE' ? 0 : 2)); // `| head` is no fault
+
+main(process.argv.slice(2)).catch((e) => {
+  console.error(`trend: ${e instanceof Fail ? e.message : `could not compare: ${e?.stack ?? e}`}`);
+  process.exitCode = 2;
+});

@@ -29,7 +29,7 @@ const OWN_STEP = "[ -f eslint.config.mjs ] || { echo 'a step of this repo itself
 /** Lay reference/ out in `dir` as an adopting repo has it. */
 function assemble(dir) {
   const put = (from, to) => cpSync(path.join(REF, from), path.join(dir, to), { recursive: true });
-  for (const f of ['layers.cjs', 'module-graph.mjs', 'check-deps.mjs', 'graph.mjs', 'measure.mjs', 'measure_python.py', 'limits.mjs']) put(f, `scripts/arch/${f}`);
+  for (const f of ['layers.cjs', 'module-graph.mjs', 'check-deps.mjs', 'graph.mjs', 'measure.mjs', 'measure_python.py', 'trend.mjs', 'limits.mjs']) put(f, `scripts/arch/${f}`);
   put('dependency-cruiser.cjs', '.dependency-cruiser.cjs');
   put('tests', 'tests/arch');
   mkdirSync(path.join(dir, '.githooks'));
