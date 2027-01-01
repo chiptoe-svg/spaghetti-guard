@@ -11,6 +11,8 @@ Also: `SKILL.md`, the README and the roadmap say more about duplicate functions,
 
 Nothing to copy again. The guards did not change.
 
+An independent review in two rounds found no way in which it changes a repo's files, but several wrong lines in the report: new loops in a workspace where nothing had changed, and copies called new or drifted when they were moved, merged or changed alike. It also refreshed the repo's git index. All fixed, each with a test.
+
 ## v1.12 (2027-01-01)
 
 **Finding the same function written more than once** (#4, suggestion 3):

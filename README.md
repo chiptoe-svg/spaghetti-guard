@@ -1,6 +1,6 @@
 # spaghetti-guard
 
-A Claude Code skill for codebases that have turned into spaghetti, written with AI agents or not. It does two things. **It checks:** it measures the mess, names the files, loops and copied functions that cost you most, and guides cleaning them up in small safe steps. **And it can guard:** where a rule is worth holding, it installs git hooks or a lint rule that stop new mess at commit. Every repo can use the check; only some need a guard.
+A Claude Code skill for codebases that have turned into spaghetti, written with AI agents or not. It does two things. **It checks:** it measures the mess, names the files, loops and copied functions that cost you most, says what got worse since last time, and guides cleaning them up in small safe steps. **And it can guard:** where a rule is worth holding, it installs git hooks or a lint rule that stop new mess at commit. Every repo can use the check; only some need a guard.
 
 - **Start with the check,** before a large feature or once a month: ask Claude to "check this repo with spaghetti-guard".
 - **It reports and proposes.** Nothing is changed or installed without your yes, and "nothing needed" is a common answer.

@@ -385,4 +385,69 @@ describe.runIf(HERE)('trend.mjs', () => {
     expect(t.out).toMatch(nothing);
     expect(t.out).toMatch(/1 file is outside this sparse checkout/);
   });
+
+  const step = (a: Record<string, string | null>, b: Record<string, string | null>) => {
+    const r = repo();
+    r.commit({ 'app/__init__.py': '', ...a });
+    r.git('tag', 'start');
+    r.commit(b);
+    return r.trend('--since', 'start', 'app').out;
+  };
+  const fixed = (name: string) => helper(name).replace('40', '50');
+  it('copies: the same fix in all of them is no news; in some of them it is drift and nothing else', () => {
+    const two = { 'app/a.py': helper('x'), 'app/b.py': helper('y') };
+    expect(step(two, { 'app/a.py': fixed('x'), 'app/b.py': fixed('y') })).toMatch(nothing);
+    const some = step({ ...two, 'app/c.py': helper('z') }, { 'app/a.py': fixed('x'), 'app/b.py': fixed('y') });
+    expect(some).toContain('copies drifted apart: x in app/a.py, y in app/b.py, z in app/c.py');
+    expect(some).not.toContain('new copy');
+  });
+  it('copies: one drifts while another one is added, both are said', () => {
+    const t = step({ 'app/a.py': helper('x'), 'app/b.py': helper('y') }, { 'app/b.py': fixed('y'), 'app/c.py': helper('z') });
+    expect(t).toContain('copies drifted apart: x in app/a.py, y in app/b.py');
+    expect(t).toContain('new copy: app/c.py:1 z, same as app/a.py:1 x');
+  });
+  it('copies: one that calls the other now is merged, however long the call is', () => {
+    const t = step({ 'app/a.py': helper('x'), 'app/b.py': helper('y') }, { 'app/b.py': 'from app.a import x\n\n\ndef y(raw):\n    """Kept for old callers."""\n    return x(\n        raw,\n    ) or (\n        None\n    )\n' });
+    expect(t).not.toContain('drifted');
+    expect(t).toContain('copy gone: y in app/b.py');
+  });
+
+  it.each(['folder', 'name'])('a workspace whose %s was changed has no new loop', (what) => {
+    const r = repo();
+    installed(r.dir);
+    const pkg = (dir: string, name: string, other: string) => r.put({ [`packages/${dir}/package.json`]: `{ "name": "${name}", "main": "src/index.ts" }\n`, [`packages/${dir}/src/index.ts`]: `import * as o from '${other}';\nexport const x = 1;\nexport const y = o;\n` });
+    const links = (map: Record<string, string>) => {
+      rmSync(path.join(r.dir, 'node_modules/@w'), { recursive: true, force: true });
+      mkdirSync(path.join(r.dir, 'node_modules/@w'));
+      for (const [n, d] of Object.entries(map)) symlinkSync(path.join(r.dir, 'packages', d), path.join(r.dir, 'node_modules/@w', n));
+    };
+    pkg('a', '@w/a', '@w/b');
+    pkg('b', '@w/b', '@w/a');
+    r.commit({ '.gitignore': 'node_modules\n', 'package.json': '{ "workspaces": ["packages/*"] }\n' });
+    r.git('tag', 'start');
+    if (what === 'folder') {
+      r.git('mv', 'packages/b', 'packages/bee');
+      links({ a: 'a', b: 'bee' });
+    } else {
+      pkg('a', '@w/a', '@w/bb');
+      pkg('b', '@w/bb', '@w/a');
+      links({ a: 'a', bb: 'b' });
+    }
+    r.commit();
+    const t = r.trend('--since', 'start', 'packages');
+    expect(t.out).toMatch(/^files in import loops +2 +2$/m);
+    expect(t.out).not.toContain('loop: ');
+  });
+
+  it('a loop outside a sparse checkout is not gone, and a submodule is refused as a source folder', () => {
+    const r = repo();
+    r.commit({ 'app/a/__init__.py': '', 'app/a/p.py': 'import app.a.q\n', 'app/a/q.py': 'import app.a.p\n', 'app/b/y.py': lines(3) });
+    r.git('sparse-checkout', 'set', 'app/b');
+    expect(r.trend('--since', 'HEAD', 'app').out).toMatch(nothing);
+    const s = repo();
+    s.commit();
+    s.git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', r.dir, 'vend');
+    s.commit({ 'app/a.py': lines(3) });
+    expect(s.trend('--since', 'HEAD', 'vend').out).toMatch(/vend is a submodule.*run this inside it/);
+  });
 });

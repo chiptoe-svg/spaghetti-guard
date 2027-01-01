@@ -1163,16 +1163,16 @@ const holds = (a, b) => a !== b && a.span[0] <= b.span[0] && a.span[1] >= b.span
 
 /**
  * file -> its lines, and each function in it (the longest, where a name stands there twice). `does`
- * is the same for functions that do the same.
+ * is the same for functions that do the same; `uses` are names from the top of the file.
  */
 function everySize(sizes, functions) {
   const out = Object.fromEntries(sizes.map(({ file, lines }) => [file, { lines, functions: {} }]));
-  for (const { file, name, lines, line, shape } of functions) {
+  for (const { file, name, lines, line, shape, outside } of functions) {
     if (name === 'unnamed') continue;
     const list = out[file].functions;
     const known = Object.hasOwn(list, name) ? list[name] : null;
     const does = shape ? createHash('sha256').update(shape).digest('hex').slice(0, 16) : null;
-    list[name] = { ...(known && known.lines >= lines ? known : { lines, line, does }), ...(known ? { twice: true } : {}) };
+    list[name] = { ...(known && known.lines >= lines ? known : { lines, line, does, uses: Object.keys(outside ?? {}) }), ...(known ? { twice: true } : {}) };
   }
   return out;
 }

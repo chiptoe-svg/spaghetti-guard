@@ -4,7 +4,7 @@
 // Reports and never blocks: exit 0 whatever it finds, 2 when it could not compare. Nothing is kept
 // in the repo: the older commit is laid out in a temp folder, which is removed again.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,25 +81,39 @@ const realOf = (p) => {
 
 /**
  * Packages are those of today: links, so nothing is copied or installed. A package of this repo
- * itself (a workspace) has to lead to its old files, so then each package gets a link of its own.
+ * itself (a workspace) has to lead to its old files, under the name it had then, so in a workspace
+ * each package gets a link of its own. `old`: name -> folder, from each package.json of the commit.
  */
-function linkPackages(top, tree, at) {
-  const real = path.join(top, at, 'node_modules');
-  const link = path.join(tree, at, 'node_modules');
-  if (!existsSync(real) || lstatSync(link, { throwIfNoEntry: false })) return;
-  const entries = readdirSync(real).flatMap((e) => (e.startsWith('@') && statSync(path.join(real, e), { throwIfNoEntry: false })?.isDirectory() ? readdirSync(path.join(real, e)).map((x) => path.join(e, x)) : [e]));
-  const targets = entries.map((e) => [e, realOf(path.join(real, e))]);
+function linkPackages(top, tree, folders, old) {
   const own = (to) => to !== null && inside(top, to) && !path.relative(top, to).split(path.sep).includes('node_modules');
-  if (!targets.some(([, to]) => own(to))) {
-    symlinkSync(real, link, 'junction');
-    return;
+  const found = new Map(); // folder -> [package, where it really is]
+  for (const at of folders) {
+    const real = path.join(top, at, 'node_modules');
+    if (!existsSync(real) || lstatSync(path.join(tree, at, 'node_modules'), { throwIfNoEntry: false })) continue;
+    const entries = readdirSync(real).flatMap((e) => (e.startsWith('@') && statSync(path.join(real, e), { throwIfNoEntry: false })?.isDirectory() ? readdirSync(path.join(real, e)).map((x) => path.join(e, x)) : [e]));
+    found.set(at, entries.map((e) => [e, realOf(path.join(real, e))]));
   }
-  for (const [e, to] of targets) {
-    if (to === null) continue;
-    const goal = own(to) ? path.join(tree, path.relative(top, to)) : to;
-    if (!existsSync(goal)) continue; // a workspace that was not there yet
-    mkdirSync(path.dirname(path.join(link, e)), { recursive: true });
-    symlinkSync(goal, path.join(link, e), statSync(goal).isDirectory() ? 'junction' : 'file');
+  const workspace = [...found.values()].some((list) => list.some(([, to]) => own(to)));
+  for (const [at, list] of found) {
+    const link = path.join(tree, at, 'node_modules');
+    const put = (e, goal) => {
+      if (!existsSync(goal) || lstatSync(path.join(link, e), { throwIfNoEntry: false })) return;
+      mkdirSync(path.dirname(path.join(link, e)), { recursive: true });
+      symlinkSync(goal, path.join(link, e), statSync(goal).isDirectory() ? 'junction' : 'file');
+    };
+    if (!workspace) {
+      symlinkSync(path.join(top, at, 'node_modules'), link, 'junction');
+      continue;
+    }
+    for (const [e, to] of list) if (to !== null) put(e, own(to) ? path.join(tree, old.get(e.split(path.sep).join('/')) ?? path.relative(top, to)) : to);
+  }
+  if (!workspace) return;
+  const shared = path.join(tree, 'node_modules'); // for the names that only the old commit has
+  if (lstatSync(shared, { throwIfNoEntry: false })?.isDirectory() === false) return;
+  for (const [name, folder] of old) {
+    if (!/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(name) || lstatSync(path.join(shared, name), { throwIfNoEntry: false })) continue;
+    mkdirSync(path.dirname(path.join(shared, name)), { recursive: true });
+    symlinkSync(path.join(tree, folder), path.join(shared, name), 'junction');
   }
 }
 
@@ -132,10 +146,20 @@ function layOut(commit, dir) {
     if (!there) mkdirSync(at);
   }
   const packages = git(['ls-files', '-z', '--', 'package.json', '**/package.json'], { env, cwd: tree }).out.split('\0').filter(Boolean).map((f) => path.dirname(f));
-  for (const p of new Set(['.', prefix || '.', ...packages])) {
+  const within = (p) => {
     const folder = realOf(path.join(tree, p));
-    if (folder && inside(tree, folder)) linkPackages(top, tree, path.normalize(p));
+    return folder !== null && inside(tree, folder);
+  };
+  const old = new Map();
+  for (const p of packages.filter(within)) {
+    try {
+      const { name } = JSON.parse(readFileSync(path.join(tree, p, 'package.json'), 'utf8'));
+      if (typeof name === 'string' && p !== '.' && !old.has(name)) old.set(name, p);
+    } catch {
+      // a broken package.json names nothing
+    }
   }
+  linkPackages(top, tree, [...new Set(['.', prefix || '.', ...packages].map((p) => path.normalize(p).replace(/[\\/]$/, '')))].filter(within), old);
   return { cwd, env };
 }
 
@@ -195,20 +219,22 @@ function facts(part, today, skip = () => false) {
     files.set(today(file), lines);
     for (const [name, f] of Object.entries(list)) {
       const key = `${today(file)}\0${name}`;
-      functions.set(key, { file: today(file), name, lines: f.lines, does: f.does, twice: f.twice });
+      functions.set(key, { file: today(file), name, lines: f.lines, does: f.does, uses: f.uses, twice: f.twice });
       if (f.does) places.set(f.does, [...(places.get(f.does) ?? []), key]);
     }
   }
   // The loops that count toward the pick: those that are there when the files load.
   const cycles = part.language === PYTHON ? part.fileCycles.atLoad : part.fileCycles.withoutLazy;
-  const loops = cycles.cycles.map((c) => c.map(today));
+  const kept = (list) => list.filter((f) => !skip(f));
+  const loops = cycles.cycles.map((c) => kept(c).map(today)).filter((c) => c.length > 1);
+  const empty = (folder) => ![...files.keys()].some((f) => f === folder || f.startsWith(`${folder}/`));
   const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
   return {
     files,
     functions,
     places,
     loops,
-    folderLoops: part.folderLoops.filter((l) => !l.lazyOnly && !l.throughRoot).map((l) => l.folders.map((f) => today(f))).filter((f) => !loops.some((l) => same(l, f))),
+    folderLoops: part.folderLoops.filter((l) => !l.lazyOnly && !l.throughRoot && !l.folders.some((f) => empty(today(f)))).map((l) => l.folders.map((f) => today(f))).filter((f) => !loops.some((l) => same(l, f))),
     copies: (part.duplicates?.groups ?? []).filter((g) => !g.generated).map((g) => g.places.map((p) => ({ ...p, file: today(p.file) }))),
     copiesRead: part.duplicates !== null,
     unused: new Map(part.onlyTests.list.filter((f) => !skip(f.file)).map((f) => [today(f.file), f.lines])),
@@ -280,33 +306,40 @@ function compare(then, now, commits) {
   const at = (p) => `${p.file}\0${p.name}`;
   if (then.copiesRead !== false && now.copiesRead !== false) {
     // By what the functions do, not by the list they were in: a list also depends on their size and number.
-    const known = (f) => f && f.does && !f.twice;
-    const count = (x, does) => x.places.get(does)?.length ?? 0;
+    const clear = (x, p) => x.functions.get(at(p))?.does && !x.functions.get(at(p)).twice;
+    /** Places that did this in `x` and are not in `other` at all: what was moved or renamed between the two. */
+    const only = (x, other, does) => does.flatMap((d) => x.places.get(d) ?? []).filter((k) => !other.functions.has(k));
     for (const g of now.copies) {
-      const does = now.functions.get(at(g[0]))?.does;
-      const more = does ? count(now, does) - count(then, does) : 0;
-      if (more <= 0) continue;
-      const before = new Set(then.places.get(does) ?? []);
-      const fresh = g.filter((p) => !before.has(at(p)));
-      const added = fresh.filter((p) => !then.functions.has(at(p)));
-      let places = [...added, ...fresh.filter((p) => !added.includes(p))].slice(0, more);
-      if (places.length === g.length) places = places.slice(1); // one of them is the original
+      const classes = new Map(); // what they did then -> places
+      const added = [];
+      for (const p of g) {
+        const was = then.functions.get(at(p));
+        if (!was) added.push(p);
+        else classes.set(was.does, [...(classes.get(was.does) ?? []), p]);
+      }
+      const old = [...classes.values()].sort((a, b) => b.length - a.length);
+      const did = new Set([...classes.keys(), now.functions.get(at(g[0]))?.does].filter(Boolean));
+      const moved = only(then, now, [...did]).length;
+      const places = [...old.slice(1).flat(), ...added.slice(moved)];
+      if (places.length === g.length) places.shift(); // one of them is the original
       if (places.length > 0) worse.push({ kind: 'copy', places, sameAs: g.find((p) => !places.includes(p)) });
     }
     for (const g of then.copies) {
       const does = then.functions.get(at(g[0]))?.does;
-      if (!does || count(now, does) >= count(then, does)) continue;
+      if (!does) continue;
       const left = g.filter((p) => now.functions.has(at(p)));
-      const today = left.map((p) => now.functions.get(at(p)));
-      const gone = g.filter((p) => !left.includes(p)).slice(0, count(then, does) - count(now, does));
-      // What became a line or two calls the one that stayed.
-      const merged = today.map((f) => f.does !== does && f.lines <= 3 && f.lines < then.functions.get(at(g[0])).lines);
-      const apart = left.filter((_, i) => !merged[i]);
-      if (apart.length > 1 && today.every(known) && new Set(apart.map((p) => now.functions.get(at(p)).does)).size > 1) {
+      const gone = g.filter((p) => !left.includes(p)).slice(only(now, then, [does]).length);
+      // One that calls another of them now, or became a line or two, was merged.
+      const merged = left.filter((p) => {
+        const f = now.functions.get(at(p));
+        const others = g.filter((o) => o !== p).map((o) => o.name.split('.').at(-1));
+        return f.does !== does && ((f.uses ?? []).some((u) => others.includes(u)) || (f.lines <= 3 && f.lines < then.functions.get(at(p)).lines));
+      });
+      const apart = left.filter((p) => !merged.includes(p));
+      if (apart.length > 1 && apart.every((p) => clear(now, p)) && new Set(apart.map((p) => now.functions.get(at(p)).does)).size > 1) {
         worse.unshift({ kind: 'copies-drifted', places: apart }); // first: a fix that missed one of them is a bug
       }
-      const fewer = [...gone, ...left.filter((_, i) => merged[i])];
-      if (fewer.length > 0) better.push({ kind: 'copy-gone', places: fewer });
+      if (gone.length + merged.length > 0) better.push({ kind: 'copy-gone', places: [...gone, ...merged] });
     }
   }
 
@@ -357,13 +390,13 @@ function say(x, limit) {
     case 'long-function-smaller': return `long function shrank: ${inFile}`;
     case 'long-function-gone': return `long function gone: ${inFile}`;
     case 'loop': return `new import loop: ${some(x.members)}`;
-    case 'loop-grew': return `import loop grew: ${x.then} to ${x.now} files${x.added.length > 0 ? `, new in it: ${some(x.added)}` : ', two loops became one'}`;
+    case 'loop-grew': return `import loop ${x.now > x.then ? 'grew' : 'changed'}: ${x.then} to ${x.now} files${x.added.length > 0 ? `, new in it: ${some(x.added)}` : ', two loops became one'}`;
     case 'loop-gone': return `import loop gone: ${some(x.members)}`;
     case 'loop-shrunk': return `import loop shrank: ${x.then} to ${x.now} files, out of it: ${some(x.left)}`;
     case 'loop-split': return `import loop fell apart: ${x.then} files, now in ${x.into} loops`;
     case 'folder-loop-split': return `loop between folders fell apart: ${x.then} folders, now in ${x.into} loops`;
     case 'folder-loop': return `new loop between folders: ${some(x.members)}`;
-    case 'folder-loop-grew': return `loop between folders grew: ${x.then} to ${x.now}${x.added.length > 0 ? `, new in it: ${some(x.added)}` : ', two loops became one'}`;
+    case 'folder-loop-grew': return `loop between folders ${x.now > x.then ? 'grew' : 'changed'}: ${x.then} to ${x.now}${x.added.length > 0 ? `, new in it: ${some(x.added)}` : ', two loops became one'}`;
     case 'folder-loop-gone': return `loop between folders gone: ${some(x.members)}`;
     case 'folder-loop-shrunk': return `loop between folders shrank: ${x.then} to ${x.now}, out of it: ${some(x.left)}`;
     case 'copy': return `new copy: ${some(x.places.map(place))}, same as ${place(x.sameAs)}`;
@@ -431,6 +464,8 @@ async function main(argv) {
     if (!git(['merge-base', '--is-ancestor', commit, 'HEAD']).ok) notes.push(`${o.since} is not part of this branch, so what only that one has is shown as gone`);
     const { submodules, sparse } = notHere();
     const leftOut = submodules.filter((s) => o.folders.some((f) => f === '.' || inside(path.normalize(f).replace(/[\\/]+$/, ''), s)));
+    const whole = o.folders.find((f) => submodules.some((s) => inside(s, path.normalize(f).replace(/[\\/]+$/, ''))));
+    if (whole) throw new Fail(`${whole} is a submodule or lies in one, with a history of its own: run this inside it`);
     if (leftOut.length > 0) notes.push(`submodules are left out: ${leftOut.join(', ')}`);
     if (sparse.size > 0) notes.push(`${plural(sparse.size, 'file')} ${sparse.size === 1 ? 'is' : 'are'} outside this sparse checkout and left out`);
     const there = o.folders.filter((f) => existsSync(path.join(old.cwd, f)));
@@ -452,10 +487,8 @@ async function main(argv) {
       if (renames.has(f)) return renames.get(f);
       // A folder: renamed when a file in it was, and no file is left under the old name.
       if (filesNow.some((x) => x === f || x.startsWith(`${f}/`))) return f;
-      for (const [a, b] of renames) {
-        const rest = a.startsWith(`${f}/`) ? a.slice(f.length) : null;
-        if (rest && b.endsWith(rest)) return b.slice(0, -rest.length);
-      }
+      const to = new Set([...renames].filter(([a]) => a.startsWith(`${f}/`)).map(([a, b]) => (b.endsWith(a.slice(f.length)) ? b.slice(0, f.length - a.length) : null)));
+      if (to.size === 1 && !to.has(null)) return [...to][0];
       return f;
     };
     const [then, now] = [partsOf(a.report), partsOf(b.report)];
